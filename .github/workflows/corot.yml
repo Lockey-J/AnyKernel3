@@ -13,9 +13,10 @@ permissions:
   contents: write
 
 env:
-  KERNEL_COMMIT: 46a5565a0982
-  KERNEL_SHA: 46a5565a09828fa71fd2e715c98f8100e3c15ee3
-  KERNEL_SOURCE: https://github.com/realme-kernel-opensource/realme_GT5_GT5240W-AndroidB-common-source
+  # Redmi K60 Ultra（corot）Android T 官方开源内核（5.15.78，对应 MIUI 14.0.14 原厂内核）
+  KERNEL_COMMIT: cb2ab59a621b
+  KERNEL_SHA: cb2ab59a621b17aafa4a3f349c84d9f18adf7aaf
+  KERNEL_SOURCE: https://github.com/MiCode/Xiaomi_Kernel_OpenSource
   SUKISU_REPO: https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git
   SUKISU_BRANCH: builtin
   SUKISU_COMMIT: c776d8abddc2e67a4cfed5f2b6acff0f6869ada1
@@ -28,14 +29,14 @@ env:
   AK3_COMMIT: e1e9dce98430c5c6f231f7094a8c7f4ecaf50948
   NOMOUNT_COMMIT: cd1cc931bafe07aafa42a5836fcaef0175a9d05a
   BBG_COMMIT: 48d9fdea643bcb41d204541400e9d8656b97a54f
-  LOCALVER: -android13-8-00021-g46a5565a0982-ab13743836
-  EXPECT_VERMAGIC: 5.15.180-android13-8-00021-g46a5565a0982-ab13743836
+  # MIUI 14.0.14 原厂内核 vermagic（vendor_dlkm 模块 ABI 必须与之完全一致）
+  LOCALVER: -android13-8-00003-g0382289e12ab-ab10346281
+  EXPECT_VERMAGIC: 5.15.78-android13-8-00003-g0382289e12ab-ab10346281
   # corot 原厂 boot 分区为 64MB（67108864 字节），AVB 哈希尾按该分区大小封装
   BOOT_PARTITION_SIZE: "67108864"
-  # boot 头 os_version / os_patch_level（原厂 corot 为 Android 13 基线；如需精确对齐可用
-  # unpack_bootimg --boot_img 原厂boot.img | grep -E 'os_version|os_patch_level' 核对后调整）
+  # boot 头 os_version / os_patch_level（MIUI 14.0.14 = Android 13.0.0 + 2023-10 安全补丁）
   BOOT_OS_VERSION: "13.0.0"
-  BOOT_OS_PATCH_LEVEL: "2025-05"
+  BOOT_OS_PATCH_LEVEL: "2023-10"
 
 jobs:
   build:
@@ -100,9 +101,9 @@ jobs:
           echo "打包工具就绪：mkbootimg + avbtool + RSA2048 签名密钥"
 
       # ───────────────────────── 阶段二：拉取源码与写入设备配置（7-8） ─────────────────────────
-      - name: "07/24 源码｜拉取 corot 内核源码 @ 46a5565a0982（realme GT5 5.15.180 开源）"
+      - name: "07/24 源码｜拉取 corot 内核源码 @ cb2ab59a621b（小米 corot-t-oss 5.15.78 开源）"
         run: |
-          echo "=== [07/24 源码] 拉取 realme_GT5 AndroidB 内核源码，固定提交 46a5565a0982 ==="
+          echo "=== [07/24 源码] 拉取 Xiaomi_Kernel_OpenSource corot-t-oss（Redmi K60 Ultra Android T，5.15.78）内核源码，固定提交 cb2ab59a621b ==="
           set -e
           echo "KERNEL_SHA=$KERNEL_SHA"
           git init kernel
@@ -201,8 +202,8 @@ jobs:
           export ANDROID_VERSION=android13
           export KERNEL_VERSION=5.15
           export KSU_VARIANT=SukiSU-Nova
-          export OS_PATCH_LEVEL=2025-05
-          export SUB_LEVEL=180
+          export OS_PATCH_LEVEL=2023-10
+          export SUB_LEVEL=78
           bash "$GITHUB_WORKSPACE/scripts/susfs_fixes/apply.sh"
           rm -f common
           echo "=== leftover .rej files (excluding KernelSU) ==="

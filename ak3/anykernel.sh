@@ -48,9 +48,9 @@ esac
 ui_print " " "  -> 5.15 GKI supported: $ksu_supported"
 $ksu_supported || abort "  -> Non-5.15 GKI device, abort."
 
-# vermagic 提醒：内核按 5.15.180-android13-8-00021-g46a5565a0982-ab13743836 编译，
+# vermagic 提醒：内核按 5.15.78-android13-8-00003-g0382289e12ab-ab10346281 编译（MIUI 14.0.14 原厂），
 # 与设备运行内核不一致时 vendor_dlkm 模块可能加载失败
-expected_vermagic=5.15.180-android13-8-00021-g46a5565a0982-ab13743836
+expected_vermagic=5.15.78-android13-8-00003-g0382289e12ab-ab10346281
 if [ "$running_kernel" != "$expected_vermagic" ]; then
     ui_print " " "  -> WARNING: running kernel $running_kernel"
     ui_print " " "  -> expected $expected_vermagic (vermagic mismatch, vendor modules may fail to load)"

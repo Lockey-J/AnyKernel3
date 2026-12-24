@@ -1,6 +1,6 @@
 # corot (Redmi K60 Ultra) SukiSU-Nova + SUSFS Kernel
 
-只构建红米 K60 至尊版（corot，MTK MT6985，5.15.180 android13-8）内核，产出 `corot-sukisu-boot-gz.img`（gzip 内核 boot 镜像）与 AnyKernel3 刷入包。
+只构建红米 K60 至尊版（corot，MTK MT6985，5.15.78 android13-8，对应 MIUI 14.0.14）内核，产出 `corot-sukisu-boot-gz.img`（gzip 内核 boot 镜像）与 AnyKernel3 刷入包。
 
 ## 构建特性
 
@@ -16,11 +16,11 @@
 | NoMount 挂载元模块 | 启用 |
 | Droidspaces | 未开启 |
 | KPM | 不开启 |
-| vermagic | 固定 `5.15.180-android13-8-00021-g46a5565a0982-ab13743836` |
+| vermagic | 固定 `5.15.78-android13-8-00003-g0382289e12ab-ab10346281`（同 MIUI 14.0.14 原厂内核） |
 
 ## 来源
 
-- 内核源码：`realme-kernel-opensource/realme_GT5_GT5240W-AndroidB-common-source` @ `46a5565a0982`
+- 内核源码：`MiCode/Xiaomi_Kernel_OpenSource` `corot-t-oss` @ `cb2ab59a621b`（Redmi K60 Ultra Android T 官方开源，5.15.78）
 - 设备配置：corot 实机 `/proc/config.gz` 导出（`device-thin.config`），thin LTO
 - SukiSU-Nova：`builtin` 分支 `c776d8ab`
 - SUSFS：`simonpunk/susfs4ksu` `gki-android13-5.15` `50603784`
@@ -45,5 +45,5 @@ Actions → **Build corot (Redmi K60 Ultra) SukiSU + SUSFS Kernel** → Run work
 
 - 推荐（保留原厂 init_boot/vendor_boot 不动）：TWRP 或内核刷入工具刷 `corot-sukisu-AnyKernel3.zip`
 - fastboot 刷 boot 分区：`fastboot flash boot corot-sukisu-boot-gz.img`（刷前先备份原厂 `boot.img`）
-- boot 镜像 `os_version` / `os_patch_level` 由工作流 env `BOOT_OS_VERSION` / `BOOT_OS_PATCH_LEVEL` 控制（默认 `13.0.0` / `2025-05`），可先用 `unpack_bootimg --boot_img 原厂boot.img` 核对原厂值后调整
+- boot 镜像 `os_version` / `os_patch_level` 由工作流 env `BOOT_OS_VERSION` / `BOOT_OS_PATCH_LEVEL` 控制（当前 `13.0.0` / `2023-10`，按 MIUI 14.0.14 原厂值配置）
 - 需安装对应版本（35203 附近）的 SukiSU-Nova 管理器 APK
