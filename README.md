@@ -1,6 +1,6 @@
 # corot (Redmi K60 Ultra) SukiSU-Nova + SUSFS Kernel
 
-只构建红米 K60 至尊版（corot，MTK MT6985，5.15.180 android13-8）内核，并产出 `boot.img` 系列镜像与 AnyKernel3 刷入包。
+只构建红米 K60 至尊版（corot，MTK MT6985，5.15.180 android13-8）内核，产出 `corot-sukisu-boot-gz.img`（gzip 内核 boot 镜像）与 AnyKernel3 刷入包。
 
 ## 构建特性
 
@@ -24,7 +24,10 @@
 - 设备配置：corot 实机 `/proc/config.gz` 导出（`device-thin.config`），thin LTO
 - SukiSU-Nova：`builtin` 分支 `c776d8ab`
 - SUSFS：`simonpunk/susfs4ksu` `gki-android13-5.15` `50603784`
-- AK3 模板：`WildKernels/AnyKernel3` `gki-2.0` + `ak3/anykernel.sh`
+- AK3 模板：`WildKernels/AnyKernel3` `gki-2.0` @ `e1e9dce9` + `ak3/anykernel.sh`
+- kernel_patches：`WildKernels/kernel_patches` @ `b261b9ed`
+- NoMount：`maxsteeel/nomount` @ `cd1cc931`
+- BBG：`vc-teahouse/Baseband-guard` @ `48d9fdea`
 
 ## 使用
 
@@ -35,14 +38,12 @@ Actions → **Build corot (Redmi K60 Ultra) SukiSU + SUSFS Kernel** → Run work
 
 | 产物 | 说明 |
 |---|---|
-| `corot-sukisu-boot.img` | header v4 + AVB 哈希尾（64MB 分区），内核为未压缩 `Image` |
-| `corot-sukisu-boot-gz.img` | 同上，内核为 gzip 压缩 `Image.gz`（**MTK/corot 原厂格式，优先刷这个**） |
-| `corot-sukisu-boot-lz4.img` | 同上，内核为 lz4 压缩 `Image.lz4` |
-| `corot-sukisu-AnyKernel3.zip` | AnyKernel3 刷入包（内含 `Image.gz`，由 recovery/内核工具刷入并保留原厂 ramdisk） |
+| `corot-sukisu-boot-gz.img` | header v4 + AVB 哈希尾（64MB 分区），内核为 gzip 压缩 `Image.gz`（corot 原厂即 gzip 内核，仅保留此一种 boot 镜像） |
+| `corot-sukisu-AnyKernel3.zip` | AnyKernel3 刷入包（内含 `Image.gz`；`do.devicecheck=1` 限 `corot`，`patch_vbmeta_flag=1` 关 vbmeta 校验，非 5.15 GKI 中止） |
 
 ## 刷入
 
 - 推荐（保留原厂 init_boot/vendor_boot 不动）：TWRP 或内核刷入工具刷 `corot-sukisu-AnyKernel3.zip`
-- fastboot 刷 boot 分区：`fastboot flash boot corot-sukisu-boot-gz.img`（MTK 原厂为 gzip 内核；未确认格式时先备份原厂 boot.img）
-- 刷前备份 boot，确认已处理 vbmeta 校验（否则 MIUI 会提示「设备内部有问题」）
+- fastboot 刷 boot 分区：`fastboot flash boot corot-sukisu-boot-gz.img`（刷前先备份原厂 `boot.img`）
+- boot 镜像 `os_version` / `os_patch_level` 由工作流 env `BOOT_OS_VERSION` / `BOOT_OS_PATCH_LEVEL` 控制（默认 `13.0.0` / `2025-05`），可先用 `unpack_bootimg --boot_img 原厂boot.img` 核对原厂值后调整
 - 需安装对应版本（35203 附近）的 SukiSU-Nova 管理器 APK
