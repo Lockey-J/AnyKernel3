@@ -14,6 +14,7 @@ permissions:
 
 env:
   KERNEL_COMMIT: 46a5565a0982
+  KERNEL_SHA: 46a5565a09828fa71fd2e715c98f8100e3c15ee3
   KERNEL_SOURCE: https://github.com/realme-kernel-opensource/realme_GT5_GT5240W-AndroidB-common-source
   SUKISU_REPO: https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git
   SUKISU_BRANCH: builtin
@@ -64,12 +65,12 @@ jobs:
 
       - name: Fetch kernel source @ 46a5565a0982
         run: |
-          FULL_SHA=$(curl -s "https://api.github.com/repos/realme-kernel-opensource/realme_GT5_GT5240W-AndroidB-common-source/commits/$KERNEL_COMMIT" | python3 -c "import json,sys; print(json.load(sys.stdin)['sha'])")
-          echo "FULL_SHA=$FULL_SHA"
+          set -e
+          echo "KERNEL_SHA=$KERNEL_SHA"
           git init kernel
           cd kernel
           git remote add origin $KERNEL_SOURCE
-          git fetch --depth 1 origin $FULL_SHA
+          git fetch --depth 1 origin $KERNEL_SHA
           git checkout FETCH_HEAD
           git log --oneline -1
           du -sh .
