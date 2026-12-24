@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       make_release:
-        description: "Create GitHub Release with Image.gz + AnyKernel3.zip"
+        description: "Create GitHub Release with boot*.img + AnyKernel3.zip"
         required: false
         default: true
         type: boolean
@@ -26,6 +26,8 @@ env:
   KERNEL_PATCHES_REPO: https://github.com/WildKernels/kernel_patches.git
   LOCALVER: -android13-8-00021-g46a5565a0982-ab13743836
   EXPECT_VERMAGIC: 5.15.180-android13-8-00021-g46a5565a0982-ab13743836
+  # corot 原厂 boot 分区为 64MB（67108864 字节），AVB 哈希尾按该分区大小封装
+  BOOT_PARTITION_SIZE: "67108864"
 
 jobs:
   build:
@@ -33,38 +35,66 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout this repo
+      # ───────────────────────── 阶段一：准备构建环境（1-6） ─────────────────────────
+      - name: "01/24 准备｜检出仓库代码"
         uses: actions/checkout@v4
 
-      - name: Maximize build space
+      - name: "02/24 准备｜清理 Runner 磁盘空间（删除预装 SDK/工具）"
         run: |
+          echo "=== [02/24 准备] 清理 Runner 预装工具，释放磁盘给内核编译 ==="
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo docker image prune --all --force 2>/dev/null || true
           df -h /
 
-      - name: Add swap
+      - name: "03/24 准备｜添加 12GB 交换分区"
         run: |
+          echo "=== [03/24 准备] 创建并启用 12GB swap，防止链接阶段 OOM ==="
           sudo fallocate -l 12G /swapfile || true
           sudo chmod 600 /swapfile
           sudo mkswap /swapfile || true
           sudo swapon /swapfile || true
           free -h
 
-      - name: Install build dependencies
+      - name: "04/24 准备｜安装编译依赖（elf/flex/bison/openssl/dwarves/zstd/cpio/zip/patch/lz4）"
         run: |
+          echo "=== [04/24 准备] 安装内核编译与打包所需依赖 ==="
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libelf-dev flex bison bc libssl-dev dwarves zstd cpio zip unzip patch perl wget
+          sudo apt-get install -y -qq libelf-dev flex bison bc libssl-dev dwarves zstd cpio zip unzip patch perl wget lz4
+          echo "依赖安装完成"
 
-      - name: Download toolchain (clang r450784e)
+      - name: "05/24 准备｜下载 Clang r450784e 工具链（lineage-22.2）"
         run: |
+          echo "=== [05/24 准备] 下载 Clang r450784e 交叉编译工具链 ==="
           git clone --depth 1 -b lineage-22.2 https://github.com/chongqing-dev/prebuilts_clang_kernel_r450784e $HOME/tc/clang-r450784e
           ls -la $HOME/tc/clang-r450784e/bin/clang
           $HOME/tc/clang-r450784e/bin/clang --version | head -2
           echo "TOOLCHAIN=$HOME/tc/clang-r450784e" >> $GITHUB_ENV
           echo "PATH=$HOME/tc/clang-r450784e/bin:$PATH" >> $GITHUB_ENV
 
-      - name: Fetch kernel source @ 46a5565a0982
+      - name: "06/24 准备｜下载 mkbootimg/avbtool 并生成 AVB 签名密钥"
         run: |
+          echo "=== [06/24 准备] 下载 mkbootimg / avbtool，生成 AVB 打包用 RSA2048 密钥 ==="
+          set -e
+          mkdir -p "$GITHUB_WORKSPACE/boottools"
+          git clone --depth 1 -b main-kernel-build-2024 \
+            https://android.googlesource.com/platform/system/tools/mkbootimg \
+            "$GITHUB_WORKSPACE/boottools/mkbootimg"
+          curl -fsSL "https://android.googlesource.com/platform/external/avb/+/refs/heads/main/avbtool.py?format=TEXT" \
+            | base64 -d > "$GITHUB_WORKSPACE/boottools/avbtool.py"
+          chmod +x "$GITHUB_WORKSPACE/boottools/avbtool.py"
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
+            > "$GITHUB_WORKSPACE/boottools/boot_sign_key.pem" 2>/dev/null
+          python3 "$GITHUB_WORKSPACE/boottools/avbtool.py" version
+          echo "MKBOOTIMG=$GITHUB_WORKSPACE/boottools/mkbootimg/mkbootimg.py" >> $GITHUB_ENV
+          echo "UNPACK_BOOTIMG=$GITHUB_WORKSPACE/boottools/mkbootimg/unpack_bootimg.py" >> $GITHUB_ENV
+          echo "AVBTOOL=$GITHUB_WORKSPACE/boottools/avbtool.py" >> $GITHUB_ENV
+          echo "BOOT_SIGN_KEY=$GITHUB_WORKSPACE/boottools/boot_sign_key.pem" >> $GITHUB_ENV
+          echo "打包工具就绪：mkbootimg + avbtool + RSA2048 签名密钥"
+
+      # ───────────────────────── 阶段二：拉取源码与写入设备配置（7-8） ─────────────────────────
+      - name: "07/24 源码｜拉取 corot 内核源码 @ 46a5565a0982（realme GT5 5.15.180 开源）"
+        run: |
+          echo "=== [07/24 源码] 拉取 realme_GT5 AndroidB 内核源码，固定提交 46a5565a0982 ==="
           set -e
           echo "KERNEL_SHA=$KERNEL_SHA"
           git init kernel
@@ -75,8 +105,9 @@ jobs:
           git log --oneline -1
           du -sh .
 
-      - name: Apply device config (thin LTO)
+      - name: "08/24 配置｜写入 corot 设备配置（thin LTO、固定 vermagic）"
         run: |
+          echo "=== [08/24 配置] 写入 corot 实机提取的 device-thin.config，固定 LOCALVERSION 与 vermagic ==="
           cd kernel
           mkdir -p out
           cp $GITHUB_WORKSPACE/device-thin.config out/.config
@@ -86,8 +117,10 @@ jobs:
           chmod +x scripts/setlocalversion
           grep -E "^CONFIG_(LOCALVERSION|LTO_CLANG)" out/.config
 
-      - name: Clone SukiSU-Nova (builtin) + SUSFS + kernel patches
+      # ───────────────────────── 阶段三：集成 SukiSU / SUSFS / 增强特性（9-15） ─────────────────────────
+      - name: "09/24 集成｜拉取 SukiSU-Nova 35203(builtin) + SUSFS v2.4.0 + kernel_patches"
         run: |
+          echo "=== [09/24 集成] 拉取 SukiSU-Nova（builtin，固定 35203）、SUSFS v2.4.0 与内核补丁集 ==="
           set -e
           git clone --depth 1 --single-branch --no-tags --filter=blob:none --sparse \
             -b "$SUKISU_BRANCH" "$SUKISU_REPO" kernel/KernelSU
@@ -123,8 +156,9 @@ jobs:
 
           git clone --depth 1 "$KERNEL_PATCHES_REPO" kernel_patches
 
-      - name: Integrate SukiSU (builtin) into kernel tree
+      - name: "10/24 集成｜把 SukiSU-Nova 内置到内核树（drivers/kernelsu）"
         run: |
+          echo "=== [10/24 集成] 将 SukiSU-Nova 挂载为 drivers/kernelsu 并接入 Kconfig ==="
           set -e
           cd "$GITHUB_WORKSPACE/kernel"
           REL="$(realpath --relative-to=drivers KernelSU/kernel)"
@@ -141,8 +175,9 @@ jobs:
           test -f drivers/kernelsu/Kconfig
           grep -n 'kernelsu' drivers/Makefile drivers/Kconfig
 
-      - name: Apply SUSFS v2.4.0 (inline hooks)
+      - name: "11/24 集成｜应用 SUSFS v2.4.0 内联钩子补丁"
         run: |
+          echo "=== [11/24 集成] 应用 SUSFS v2.4.0（Inline Hooks）内核补丁 ==="
           set -e
           cd "$GITHUB_WORKSPACE/kernel"
           ln -sfn . common
@@ -162,8 +197,9 @@ jobs:
           test -f fs/susfs.c
           test -f include/linux/susfs.h
 
-      - name: Integrate Baseband Guard (BBG)
+      - name: "12/24 集成｜接入 Baseband Guard（BBG 基带保护）"
         run: |
+          echo "=== [12/24 集成] 接入 Baseband Guard，并把 baseband_guard 写入默认 LSM 列表 ==="
           set -e
           cd "$GITHUB_WORKSPACE/kernel"
           curl -fsSL https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh -o /tmp/bbg_setup.sh
@@ -173,8 +209,9 @@ jobs:
           sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' security/Kconfig || true
           grep -n 'baseband_guard' security/Kconfig || true
 
-      - name: Integrate NoMount
+      - name: "13/24 集成｜接入 NoMount（挂载元模块）"
         run: |
+          echo "=== [13/24 集成] 接入 NoMount 内核补丁并挂进 fs/Kconfig ==="
           set -e
           cd "$GITHUB_WORKSPACE/kernel"
           curl -fsSL https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/master/kernel/setup.sh | bash -s -- master
@@ -182,8 +219,9 @@ jobs:
           grep -q 'source "fs/nomount/Kconfig"' fs/Kconfig
           grep -n 'nomount' fs/Makefile fs/Kconfig
 
-      - name: Apply network enhancement (BBRv3 / IPSet / Qdisc / CIFS)
+      - name: "14/24 集成｜应用网络增强（BBRv3 / IPSet / Qdisc / CIFS）"
         run: |
+          echo "=== [14/24 集成] 应用 BBRv3 补丁并补齐 tcp_snd_cwnd 兼容 ==="
           set -e
           cd "$GITHUB_WORKSPACE/kernel"
           BBR3_PATCH="$GITHUB_WORKSPACE/kernel_patches/common/bbrv3/0001-net-tcp-backport-BBRv3-to-android13-5.15.patch"
@@ -204,8 +242,9 @@ jobs:
             python3 "$GITHUB_WORKSPACE/scripts/net_compat/add_tcp_snd_cwnd.py"
           fi
 
-      - name: Fix kallsyms_on_each_symbol LIVEPATCH guard (5.15)
+      - name: "15/24 修复｜kallsyms_on_each_symbol 的 LIVEPATCH 编译限制"
         run: |
+          echo "=== [15/24 修复] 处理 5.15 kallsyms_on_each_symbol 的 LIVEPATCH 宏包裹 ==="
           cd "$GITHUB_WORKSPACE/kernel"
           KALLSYMS_C=kernel/kallsyms.c
           if grep -qF 'int kallsyms_on_each_symbol' "$KALLSYMS_C" && grep -qF '#endif /* CONFIG_LIVEPATCH */' "$KALLSYMS_C"; then
@@ -216,8 +255,10 @@ jobs:
             echo "kallsyms_on_each_symbol 无需修复或结构不同，跳过"
           fi
 
-      - name: Configure kernel options + olddefconfig
+      # ───────────────────────── 阶段四：配置、编译与校验（16-19） ─────────────────────────
+      - name: "16/24 配置｜写入 KSU/SUSFS/BBG/NoMount/BBR3/LTO 配置并逐项校验"
         run: |
+          echo "=== [16/24 配置] 合并写入 KSU、SUSFS、BBG、NoMount、IPSet、BBRv3、LTO thin 配置并 olddefconfig ==="
           set -e
           cd "$GITHUB_WORKSPACE/kernel"
           C=out/.config
@@ -284,17 +325,20 @@ jobs:
           if grep -q '^CONFIG_KPM=y' "$C"; then echo "::error::KPM must be disabled"; FAIL=1; fi
           grep -E "^CONFIG_(KSU|KSU_SUSFS|BBG|NOMOUNT|IP_SET_MAX|DEFAULT_TCP_CONG|LSM|KPM|LTO_CLANG_THIN)" "$C" || true
           [ "$FAIL" = "0" ] || exit 1
+          echo "内核配置校验通过"
 
-      - name: Install kernel UAPI headers (for SukiSU preinit)
+      - name: "17/24 编译前置｜安装内核 UAPI 头文件（SukiSU preinit 依赖）"
         run: |
+          echo "=== [17/24 编译前置] headers_install 生成 UAPI 头文件（libksu preinit 需要） ==="
           set -e
           cd "$GITHUB_WORKSPACE/kernel"
           export PATH=$TOOLCHAIN/bin:$PATH
           make -j$(nproc) O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 headers_install
           ls -l out/usr/include/linux/unistd.h
 
-      - name: Build Image.gz
+      - name: "18/24 编译｜编译内核（make Image.gz）"
         run: |
+          echo "=== [18/24 编译] 使用 Clang r450784e + thin LTO 编译内核，产出 Image / Image.gz ==="
           set -e
           cd "$GITHUB_WORKSPACE/kernel"
           export PATH=$TOOLCHAIN/bin:$PATH
@@ -316,8 +360,9 @@ jobs:
           grep -aE "SukiSU.*version|SUSFS_INLINE_HOOK|KPM is" build_full.log | head -10 || true
           ls -la out/arch/arm64/boot/Image.gz
 
-      - name: Verify vermagic + KSU version
+      - name: "19/24 校验｜校验 vermagic 与 SukiSU 版本 35203"
         run: |
+          echo "=== [19/24 校验] 校验内核 vermagic 与 corot 原厂模块匹配，且 SukiSU 版本为 35203 ==="
           set -e
           cd "$GITHUB_WORKSPACE/kernel"
           GOT=$(strings out/vmlinux | grep -m1 -E "^Linux version [0-9]" | awk '{print $3}')
@@ -334,8 +379,42 @@ jobs:
           fi
           echo "SukiSU version 35203 verified"
 
-      - name: Package AnyKernel3
+      # ───────────────────────── 阶段五：打包 boot 镜像与 AnyKernel3（20-21） ─────────────────────────
+      - name: "20/24 打包｜生成 boot.img / boot-gz.img / boot-lz4.img（header v4 + AVB 哈希尾）"
         run: |
+          echo "=== [20/24 打包] 用内核产物生成三个 64MB boot 镜像：boot.img（Image）、boot-gz.img（Image.gz）、boot-lz4.img（Image.lz4），均带 AVB 哈希尾 ==="
+          echo "=== MTK 机型（corot）原厂为 gzip 压缩内核，fastboot 刷入优先选 corot-sukisu-boot-gz.img ==="
+          set -e
+          KOUT="$GITHUB_WORKSPACE/kernel/out/arch/arm64/boot"
+          ls -lh "$KOUT/Image.gz"
+          if [ ! -f "$KOUT/Image" ]; then
+            echo "未找到未压缩 Image，从 Image.gz 解压生成"
+            gzip -dc "$KOUT/Image.gz" > "$KOUT/Image"
+          fi
+          lz4 -l -9 -f "$KOUT/Image" "$KOUT/Image.lz4"
+          ls -lh "$KOUT/Image" "$KOUT/Image.gz" "$KOUT/Image.lz4"
+
+          cd "$GITHUB_WORKSPACE"
+          build_boot() {
+            local kernel_img="$1" out_name="$2"
+            echo "--- 生成 $out_name <- $(basename "$kernel_img") ---"
+            python3 "$MKBOOTIMG" --header_version 4 --kernel "$kernel_img" --output "$out_name"
+            python3 "$AVBTOOL" add_hash_footer --partition_name boot \
+              --partition_size "$BOOT_PARTITION_SIZE" \
+              --image "$out_name" \
+              --algorithm SHA256_RSA2048 \
+              --key "$BOOT_SIGN_KEY"
+            ls -lh "$out_name"
+          }
+          build_boot "$KOUT/Image"     corot-sukisu-boot.img
+          build_boot "$KOUT/Image.gz"  corot-sukisu-boot-gz.img
+          build_boot "$KOUT/Image.lz4" corot-sukisu-boot-lz4.img
+          echo "=== 校验 boot 镜像头 ==="
+          python3 "$UNPACK_BOOTIMG" --boot_img corot-sukisu-boot-gz.img | head -20 || true
+
+      - name: "21/24 打包｜打包 AnyKernel3 刷入包（内含 Image.gz）"
+        run: |
+          echo "=== [21/24 打包] 用 WildKernels AnyKernel3（gki-2.0）+ 自定义 anykernel.sh 打包刷入 zip ==="
           set -e
           git clone --depth 1 -b gki-2.0 https://github.com/WildKernels/AnyKernel3.git AnyKernel3
           rm -rf AnyKernel3/.git
@@ -347,16 +426,19 @@ jobs:
           unzip -l corot-sukisu-AnyKernel3.zip | head -30
           ls -lh corot-sukisu-AnyKernel3.zip kernel/out/arch/arm64/boot/Image.gz
 
-      - name: Upload artifacts
+      # ───────────────────────── 阶段六：上传产物与发布（22-24） ─────────────────────────
+      - name: "22/24 上传｜上传构建产物（boot*.img + AnyKernel3.zip + 编译日志）"
         uses: actions/upload-artifact@v4
         with:
           name: corot-sukisu-kernel
           path: |
-            kernel/out/arch/arm64/boot/Image.gz
+            corot-sukisu-boot.img
+            corot-sukisu-boot-gz.img
+            corot-sukisu-boot-lz4.img
             corot-sukisu-AnyKernel3.zip
             kernel/build_full.log
 
-      - name: Upload reject files on failure
+      - name: "23/24 兜底｜编译失败时上传 .rej 冲突与编译日志"
         if: failure()
         uses: actions/upload-artifact@v4
         with:
@@ -366,13 +448,17 @@ jobs:
             kernel/build_full.log
           if-no-files-found: ignore
 
-      - name: Create Release
+      - name: "24/24 发布｜创建 GitHub Release（boot*.img + AnyKernel3.zip）"
         if: ${{ success() && inputs.make_release }}
         run: |
-          cp kernel/out/arch/arm64/boot/Image.gz ./corot-sukisu-Image.gz
+          echo "=== [24/24 发布] 创建 Release，附带 boot.img / boot-gz.img / boot-lz4.img / AnyKernel3.zip ==="
           TAG="corot-sukisu-$(TZ=Asia/Shanghai date +%Y%m%d-%H%M)"
-          gh release create "$TAG" corot-sukisu-Image.gz corot-sukisu-AnyKernel3.zip \
+          gh release create "$TAG" \
+            corot-sukisu-boot.img \
+            corot-sukisu-boot-gz.img \
+            corot-sukisu-boot-lz4.img \
+            corot-sukisu-AnyKernel3.zip \
             --title "corot SukiSU + SUSFS kernel $(TZ=Asia/Shanghai date +%Y%m%d)" \
-            --notes "Kernel: $EXPECT_VERMAGIC. SukiSU-Nova 35203 (builtin), SUSFS v2.4.0 (inline hooks), LTO thin, BBG on, network enhance (BBRv3/IPSet/Qdisc/CIFS) on, NoMount on, ZRAM off, Re-Kernel off, Droidspaces off, KPM off. Assets: Image.gz + AnyKernel3.zip."
+            --notes "Kernel: $EXPECT_VERMAGIC. SukiSU-Nova 35203 (builtin), SUSFS v2.4.0 (inline hooks), LTO thin, BBG on, network enhance (BBRv3/IPSet/Qdisc/CIFS) on, NoMount on, ZRAM off, Re-Kernel off, Droidspaces off, KPM off. Assets: corot-sukisu-boot.img (raw Image), corot-sukisu-boot-gz.img (gzip kernel, recommended for MTK/corot), corot-sukisu-boot-lz4.img (lz4 kernel), corot-sukisu-AnyKernel3.zip."
         env:
           GH_TOKEN: ${{ github.token }}

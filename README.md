@@ -1,6 +1,6 @@
 # corot (Redmi K60 Ultra) SukiSU-Nova + SUSFS Kernel
 
-只构建红米 K60 至尊版（corot，MTK MT6985，5.15.180 android13-8）内核，并打包为 AnyKernel3 刷入包。
+只构建红米 K60 至尊版（corot，MTK MT6985，5.15.180 android13-8）内核，并产出 `boot.img` 系列镜像与 AnyKernel3 刷入包。
 
 ## 构建特性
 
@@ -30,11 +30,19 @@
 
 Actions → **Build corot (Redmi K60 Ultra) SukiSU + SUSFS Kernel** → Run workflow
 
-- `make_release=true` 会创建 Release，附带 `corot-sukisu-Image.gz` 与 `corot-sukisu-AnyKernel3.zip`
+- `make_release=true` 会创建 Release，附带以下 `.img` 镜像与 `corot-sukisu-AnyKernel3.zip`
+- 构建日志按 24 个步骤输出中文进度：`[01/24 准备]` ~ `[24/24 发布]`，每行说明该步骤对应内容
+
+| 产物 | 说明 |
+|---|---|
+| `corot-sukisu-boot.img` | header v4 + AVB 哈希尾（64MB 分区），内核为未压缩 `Image` |
+| `corot-sukisu-boot-gz.img` | 同上，内核为 gzip 压缩 `Image.gz`（**MTK/corot 原厂格式，优先刷这个**） |
+| `corot-sukisu-boot-lz4.img` | 同上，内核为 lz4 压缩 `Image.lz4` |
+| `corot-sukisu-AnyKernel3.zip` | AnyKernel3 刷入包（内含 `Image.gz`，由 recovery/内核工具刷入并保留原厂 ramdisk） |
 
 ## 刷入
 
-- 推荐：TWRP 或内核刷入工具刷 `corot-sukisu-AnyKernel3.zip`
-- 或：解包原厂 boot.img，仅替换 kernel 为 `Image.gz` 后重打包，`fastboot flash boot`
-- 刷前备份 boot，MTK 机型确认已关闭 vbmeta 校验
+- 推荐（保留原厂 init_boot/vendor_boot 不动）：TWRP 或内核刷入工具刷 `corot-sukisu-AnyKernel3.zip`
+- fastboot 刷 boot 分区：`fastboot flash boot corot-sukisu-boot-gz.img`（MTK 原厂为 gzip 内核；未确认格式时先备份原厂 boot.img）
+- 刷前备份 boot，确认已处理 vbmeta 校验（否则 MIUI 会提示「设备内部有问题」）
 - 需安装对应版本（35203 附近）的 SukiSU-Nova 管理器 APK
