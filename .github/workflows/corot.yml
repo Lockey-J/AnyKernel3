@@ -68,7 +68,7 @@ jobs:
         run: |
           echo "=== [04/24 准备] 安装内核编译与打包所需依赖 ==="
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libelf-dev flex bison bc libssl-dev dwarves zstd cpio zip unzip patch perl wget
+          sudo apt-get install -y -qq libelf-dev flex bison bc libssl-dev dwarves zstd xz-utils cpio zip unzip patch perl wget
           echo "依赖安装完成"
 
       - name: "05/24 准备｜下载 Clang r450784e 工具链（lineage-22.2）"
@@ -364,6 +364,12 @@ jobs:
           cd "$GITHUB_WORKSPACE/kernel"
           export PATH=$TOOLCHAIN/bin:$PATH
           export KSU_BUILD_REF=builtin
+          # corot-t-oss 的 gen_kheaders.sh 写死 $srctree/tools/build/{cpio,tar} 且先 cd $srctree，
+          # O=out 下 $srctree=.. 会变成 ../tools/build/cpio（多退一级）导致 not found；
+          # 改用系统 cpio/tar（同 realme 源码，已验证可用）
+          sed -i 's|^cpio=\$srctree/tools/build/cpio$|cpio=cpio|; s|^tar=\$srctree/tools/build/tar$|tar=tar|' gen_kheaders.sh
+          grep -nE '^(cpio|tar)=' gen_kheaders.sh
+          command -v cpio tar xz
           set +e
           make -j$(nproc) O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 Image.gz > build_full.log 2>&1
           RC=$?
@@ -371,7 +377,7 @@ jobs:
           tail -60 build_full.log
           if [ $RC -ne 0 ]; then
             echo "=== FIRST ERRORS ==="
-            grep -anE "error:|Error [0-9]+|\*\*\* " build_full.log | head -80
+            grep -anE "error:|Error [0-9]+|\*\*\* |not found|No such file|error while loading" build_full.log | head -80
             echo "=== ERROR CONTEXT ==="
             N=$(grep -anE "error:" build_full.log | head -1 | cut -d: -f1)
             if [ -n "$N" ]; then sed -n "$((N-15)),$((N+15))p" build_full.log; fi
