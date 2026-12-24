@@ -1,13 +1,8 @@
-name: Build corot (Redmi K60 Ultra) SukiSU Kernel + AnyKernel3
+name: Build corot (Redmi K60 Ultra) SukiSU + SUSFS Kernel
 
 on:
   workflow_dispatch:
     inputs:
-      enable_kpm:
-        description: "Enable SukiSU KPM (KernelPatch, known to cause kernel panic)"
-        required: false
-        default: false
-        type: boolean
       make_release:
         description: "Create GitHub Release with Image.gz + AnyKernel3.zip"
         required: false
@@ -20,13 +15,20 @@ permissions:
 env:
   KERNEL_COMMIT: 46a5565a0982
   KERNEL_SOURCE: https://github.com/realme-kernel-opensource/realme_GT5_GT5240W-AndroidB-common-source
-  SUKISU_REPO: https://github.com/SukiSU-Nova/SukiSU-Nova
+  SUKISU_REPO: https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git
+  SUKISU_BRANCH: builtin
+  SUKISU_COMMIT: c776d8abddc2e67a4cfed5f2b6acff0f6869ada1
+  SUKISU_MAIN_COMMITS: "4207"
+  SUSFS_REPO: https://gitlab.com/simonpunk/susfs4ksu.git
+  SUSFS_BRANCH: gki-android13-5.15
+  SUSFS_COMMIT: 50603784323cff57fac4bd751429c6b7b88b83dd
+  KERNEL_PATCHES_REPO: https://github.com/WildKernels/kernel_patches.git
   LOCALVER: -android13-8-00021-g46a5565a0982-ab13743836
   EXPECT_VERMAGIC: 5.15.180-android13-8-00021-g46a5565a0982-ab13743836
 
 jobs:
   build:
-    name: Build corot Kernel + AnyKernel3
+    name: Build corot Kernel (SukiSU-Nova 35203 + SUSFS v2.4.0)
     runs-on: ubuntu-latest
 
     steps:
@@ -50,7 +52,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libelf-dev flex bison bc libssl-dev dwarves zstd cpio zip unzip
+          sudo apt-get install -y -qq libelf-dev flex bison bc libssl-dev dwarves zstd cpio zip unzip patch perl wget
 
       - name: Download toolchain (clang r450784e)
         run: |
@@ -83,49 +85,240 @@ jobs:
           chmod +x scripts/setlocalversion
           grep -E "^CONFIG_(LOCALVERSION|LTO_CLANG)" out/.config
 
-      - name: Integrate SukiSU (builtin)
+      - name: Clone SukiSU-Nova (builtin) + SUSFS + kernel patches
         run: |
-          git clone --depth 1 $SUKISU_REPO sukisu
-          cd kernel
-          cp -r $GITHUB_WORKSPACE/sukisu/kernel drivers/kernelsu
-          cp -r $GITHUB_WORKSPACE/sukisu/external drivers/kernelsu/external
-          rm -rf drivers/kernelsu/include/uapi
-          cp -rL $GITHUB_WORKSPACE/sukisu/kernel/include/uapi drivers/kernelsu/include/uapi
-          cp -r $GITHUB_WORKSPACE/sukisu/uapi uapi
-          grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
-          grep -q "drivers/kernelsu/Kconfig" drivers/Kconfig || echo 'source "drivers/kernelsu/Kconfig"' >> drivers/Kconfig
-          git config user.email build@local && git config user.name build
-          git add -A && git commit -qm "integrate sukisu" || true
-          git status --porcelain | head -3
-          ls drivers/kernelsu/Kconfig uapi/app_profile.h drivers/kernelsu/include/uapi/supercall.h
+          set -e
+          git clone --depth 1 --single-branch --no-tags --filter=blob:none --sparse \
+            -b "$SUKISU_BRANCH" "$SUKISU_REPO" kernel/KernelSU
+          cd kernel/KernelSU
+          git sparse-checkout set kernel uapi
+          if [ "$(git rev-parse HEAD)" != "$SUKISU_COMMIT" ]; then
+            echo "HEAD $(git rev-parse HEAD) != pinned $SUKISU_COMMIT, fetching pinned commit..."
+            if git fetch --depth 1 origin "$SUKISU_COMMIT" 2>/dev/null; then
+              git checkout -q FETCH_HEAD
+            else
+              echo "::warning::无法拉取固定提交 $SUKISU_COMMIT，使用 $SUKISU_BRANCH 分支当前 HEAD"
+            fi
+          fi
+          test -f kernel/Kbuild
+          test -f kernel/kbuild-config/version.mk
+          # 固定版本号为 35203 = 30000 + RELEASE_COMMITS + 996
+          sed -i '/fetch --unshallow/d' kernel/kbuild-config/version.mk
+          sed -i -E "s|^RELEASE_COMMITS[[:space:]]*:=.*|RELEASE_COMMITS := ${SUKISU_MAIN_COMMITS}|" kernel/kbuild-config/version.mk
+          sed -i -E "s|^KSU_RELEASE_VER[[:space:]]*:=.*|KSU_RELEASE_VER := 3.0.0|" kernel/kbuild-config/version.mk
+          grep -nE "^VERSION_BASE|^VERSION_OFFSET|^RELEASE_COMMITS|^KSU_RELEASE_VER|^KSU_VERSION " kernel/kbuild-config/version.mk
 
-      - name: make olddefconfig + force KSU options
+          cd "$GITHUB_WORKSPACE"
+          git clone --depth 1 -b "$SUSFS_BRANCH" "$SUSFS_REPO" susfs4ksu
+          if ! git -C susfs4ksu cat-file -e "$SUSFS_COMMIT^{commit}" 2>/dev/null; then
+            git -C susfs4ksu fetch --depth 1 origin "$SUSFS_COMMIT"
+            git -C susfs4ksu checkout -q FETCH_HEAD
+          else
+            git -C susfs4ksu checkout -q "$SUSFS_COMMIT"
+          fi
+          echo "SUSFS commit: $(git -C susfs4ksu rev-parse HEAD)"
+          grep -q 'SUSFS_VERSION "v2.4.0"' susfs4ksu/kernel_patches/include/linux/susfs.h
+          echo "SUSFS version: $(grep 'SUSFS_VERSION' susfs4ksu/kernel_patches/include/linux/susfs.h | head -1)"
+
+          git clone --depth 1 "$KERNEL_PATCHES_REPO" kernel_patches
+
+      - name: Integrate SukiSU (builtin) into kernel tree
         run: |
-          cd kernel
+          set -e
+          cd "$GITHUB_WORKSPACE/kernel"
+          REL="$(realpath --relative-to=drivers KernelSU/kernel)"
+          ln -sfn "$REL" drivers/kernelsu
+          grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          if ! grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig; then
+            awk '
+              { a[NR]=$0 } END{
+                last=0; for(i=1;i<=NR;i++) if(a[i] ~ /^endmenu[[:space:]]*$/) last=i;
+                for(i=1;i<=NR;i++){ if(i==last) print "source \"drivers/kernelsu/Kconfig\""; print a[i]; }
+              }' drivers/Kconfig > drivers/Kconfig.tmp && mv drivers/Kconfig.tmp drivers/Kconfig
+          fi
+          ls -l drivers/kernelsu
+          test -f drivers/kernelsu/Kconfig
+          grep -n 'kernelsu' drivers/Makefile drivers/Kconfig
+
+      - name: Apply SUSFS v2.4.0 (inline hooks)
+        run: |
+          set -e
+          cd "$GITHUB_WORKSPACE/kernel"
+          ln -sfn . common
+          export KERNEL_ROOT="$PWD"
+          export SUSFS4KSU="$GITHUB_WORKSPACE/susfs4ksu"
+          export KERNEL_PATCHES="$GITHUB_WORKSPACE/kernel_patches"
+          export LEGACY_SUKISU_CONFIG=false
+          export ANDROID_VERSION=android13
+          export KERNEL_VERSION=5.15
+          export KSU_VARIANT=SukiSU-Nova
+          export OS_PATCH_LEVEL=2025-05
+          export SUB_LEVEL=180
+          bash "$GITHUB_WORKSPACE/scripts/susfs_fixes/apply.sh"
+          rm -f common
+          echo "=== leftover .rej files (excluding KernelSU) ==="
+          find . -name '*.rej' -not -path './KernelSU/*' -print || true
+          test -f fs/susfs.c
+          test -f include/linux/susfs.h
+
+      - name: Integrate Baseband Guard (BBG)
+        run: |
+          set -e
+          cd "$GITHUB_WORKSPACE/kernel"
+          curl -fsSL https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh -o /tmp/bbg_setup.sh
+          sh /tmp/bbg_setup.sh
+          test -f security/baseband-guard/Kconfig
+          grep -q 'baseband-guard' security/Makefile
+          sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' security/Kconfig || true
+          grep -n 'baseband_guard' security/Kconfig || true
+
+      - name: Integrate NoMount
+        run: |
+          set -e
+          cd "$GITHUB_WORKSPACE/kernel"
+          curl -fsSL https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/master/kernel/setup.sh | bash -s -- master
+          test -L fs/nomount
+          grep -q 'source "fs/nomount/Kconfig"' fs/Kconfig
+          grep -n 'nomount' fs/Makefile fs/Kconfig
+
+      - name: Apply network enhancement (BBRv3 / IPSet / Qdisc / CIFS)
+        run: |
+          set -e
+          cd "$GITHUB_WORKSPACE/kernel"
+          BBR3_PATCH="$GITHUB_WORKSPACE/kernel_patches/common/bbrv3/0001-net-tcp-backport-BBRv3-to-android13-5.15.patch"
+          test -f "$BBR3_PATCH"
+          if patch -p1 --dry-run --forward < "$BBR3_PATCH" > /tmp/bbr3_dry.log 2>&1; then
+            patch -p1 --no-backup-if-mismatch < "$BBR3_PATCH"
+            echo "[+] BBRv3 patch applied"
+          elif grep -q '^config TCP_CONG_BBR3' net/ipv4/Kconfig && [ -f net/ipv4/tcp_bbr3.c ]; then
+            echo "[*] BBRv3 patch already applied"
+          else
+            cat /tmp/bbr3_dry.log || true
+            echo "::error::BBRv3 patch failed to apply"
+            exit 1
+          fi
+          test -f net/ipv4/tcp_bbr3.c
+          grep -q '^config TCP_CONG_BBR3' net/ipv4/Kconfig
+          if ! grep -q 'tcp_snd_cwnd' include/net/tcp.h; then
+            python3 "$GITHUB_WORKSPACE/scripts/net_compat/add_tcp_snd_cwnd.py"
+          fi
+
+      - name: Fix kallsyms_on_each_symbol LIVEPATCH guard (5.15)
+        run: |
+          cd "$GITHUB_WORKSPACE/kernel"
+          KALLSYMS_C=kernel/kallsyms.c
+          if grep -qF 'int kallsyms_on_each_symbol' "$KALLSYMS_C" && grep -qF '#endif /* CONFIG_LIVEPATCH */' "$KALLSYMS_C"; then
+            sed -i '/^#ifdef CONFIG_LIVEPATCH$/,/^int kallsyms_on_each_symbol/ { /^#ifdef CONFIG_LIVEPATCH$/d }' "$KALLSYMS_C"
+            sed -i '/^int kallsyms_on_each_symbol/,/^#endif \/\* CONFIG_LIVEPATCH \*\// { /^#endif \/\* CONFIG_LIVEPATCH \*\//d }' "$KALLSYMS_C"
+            echo "已修复 kallsyms_on_each_symbol 的 LIVEPATCH 编译限制"
+          else
+            echo "kallsyms_on_each_symbol 无需修复或结构不同，跳过"
+          fi
+
+      - name: Configure kernel options + olddefconfig
+        run: |
+          set -e
+          cd "$GITHUB_WORKSPACE/kernel"
+          C=out/.config
+          sc() { scripts/config --file "$C" "$@"; }
+          set_kv() {
+            local key="$1" val="$2"
+            if grep -q "^$key=" "$C"; then
+              sed -i "s|^$key=.*|$key=$val|" "$C"
+            elif grep -q "^# $key is not set" "$C"; then
+              sed -i "s|^# $key is not set|$key=$val|" "$C"
+            else
+              echo "$key=$val" >> "$C"
+            fi
+          }
+
+          sc -d TRIM_UNUSED_KSYMS
+          sc -d KPM
+          sc -e KSU
+          if grep -qsE '^[[:space:]]*config[[:space:]]+KSU_MANUAL_SU([[:space:]]|$)' KernelSU/kernel/Kconfig; then
+            sc -e KSU_MANUAL_SU
+          fi
+          for opt in KSU_SUSFS KSU_SUSFS_INLINE_HOOK KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT \
+            KSU_SUSFS_SUS_KSTAT KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG \
+            KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+            KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP; do
+            sc -e "CONFIG_$opt"
+          done
+          sc -e CONFIG_BBG
+          sc -e CONFIG_NOMOUNT
+
+          for cfg in IP_SET IP_SET_BITMAP_IP IP_SET_BITMAP_IPMAC IP_SET_BITMAP_PORT \
+            IP_SET_HASH_IP IP_SET_HASH_IPMARK IP_SET_HASH_IPPORT IP_SET_HASH_IPPORTIP \
+            IP_SET_HASH_IPPORTNET IP_SET_HASH_IPMAC IP_SET_HASH_MAC \
+            IP_SET_HASH_NETPORTNET IP_SET_HASH_NET IP_SET_HASH_NETNET \
+            IP_SET_HASH_NETPORT IP_SET_HASH_NETIFACE IP_SET_LIST_SET \
+            NETFILTER_XT_MATCH_ADDRTYPE NETFILTER_XT_SET NETFILTER_XT_TARGET_LOG \
+            NETFILTER_XT_MATCH_RECENT IP6_NF_NAT IP6_NF_TARGET_MASQUERADE \
+            IP_NF_TARGET_REJECT IP6_NF_TARGET_REJECT \
+            TCP_CONG_ADVANCED TCP_CONG_BBR TCP_CONG_CUBIC TCP_CONG_BIC TCP_CONG_WESTWOOD TCP_CONG_HTCP \
+            TCP_CONG_BBR3 NET_SCH_FQ NET_SCH_FQ_CODEL NET_SCH_CAKE NET_ACT_CONNMARK \
+            IP_NF_TARGET_TTL IP6_NF_TARGET_HL IP6_NF_MATCH_HL WIREGUARD \
+            CIFS NETWORK_FILESYSTEMS KEYS CIFS_XATTR CIFS_POSIX; do
+            sc -e "CONFIG_$cfg"
+          done
+          set_kv CONFIG_IP_SET_MAX 65534
+          set_kv CONFIG_DEFAULT_BBR3 y
+          set_kv CONFIG_DEFAULT_TCP_CONG '"bbr3"'
+          set_kv CONFIG_LSM '"landlock,lockdown,yama,loadpin,safesetid,integrity,selinux,baseband_guard,smack,tomoyo,apparmor,bpf"'
+
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+
+          echo "=== verify configs ==="
+          FAIL=0
+          for c in KSU KSU_SUSFS KSU_SUSFS_INLINE_HOOK KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT \
+            KSU_SUSFS_SUS_KSTAT KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG \
+            KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+            KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP BBG NOMOUNT IP_SET CIFS NET_SCH_FQ \
+            TCP_CONG_BBR3 LTO_CLANG_THIN; do
+            if ! grep -q "^CONFIG_${c}=y" "$C"; then echo "::error::missing CONFIG_${c}=y"; FAIL=1; fi
+          done
+          grep -q '^CONFIG_IP_SET_MAX=65534$' "$C" || { echo "::error::CONFIG_IP_SET_MAX mismatch"; FAIL=1; }
+          grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr3"$' "$C" || { echo "::error::DEFAULT_TCP_CONG mismatch"; FAIL=1; }
+          grep -q '^CONFIG_LSM=".*baseband_guard' "$C" || { echo "::error::CONFIG_LSM missing baseband_guard"; FAIL=1; }
+          if grep -q '^CONFIG_KPM=y' "$C"; then echo "::error::KPM must be disabled"; FAIL=1; fi
+          grep -E "^CONFIG_(KSU|KSU_SUSFS|BBG|NOMOUNT|IP_SET_MAX|DEFAULT_TCP_CONG|LSM|KPM|LTO_CLANG_THIN)" "$C" || true
+          [ "$FAIL" = "0" ] || exit 1
+
+      - name: Install kernel UAPI headers (for SukiSU preinit)
+        run: |
+          set -e
+          cd "$GITHUB_WORKSPACE/kernel"
           export PATH=$TOOLCHAIN/bin:$PATH
-          scripts/config --file out/.config -d TRIM_UNUSED_KSYMS
-          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
-          scripts/config --file out/.config -e KSU -e KSU_MANUAL_SU
-          if [ "${{ inputs.enable_kpm }}" = "true" ]; then scripts/config --file out/.config -e KPM; fi
-          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
-          grep -E "^CONFIG_(KSU|KPM|LTO_CLANG|LOCALVERSION|TRIM_UNUSED)" out/.config
+          make -j$(nproc) O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 headers_install
+          ls -l out/usr/include/linux/unistd.h
 
       - name: Build Image.gz
         run: |
-          cd kernel
+          set -e
+          cd "$GITHUB_WORKSPACE/kernel"
           export PATH=$TOOLCHAIN/bin:$PATH
-          make -j$(nproc) O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 Image.gz > build_full.log 2>&1 || {
-            tail -80 build_full.log
+          export KSU_BUILD_REF=builtin
+          set +e
+          make -j$(nproc) O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 Image.gz > build_full.log 2>&1
+          RC=$?
+          set -e
+          tail -60 build_full.log
+          if [ $RC -ne 0 ]; then
             echo "=== FIRST ERRORS ==="
-            grep -anE "error:|Error [0-9]+|\*\*\* " build_full.log | head -60
-            exit 1
-          }
-          tail -20 build_full.log
+            grep -anE "error:|Error [0-9]+|\*\*\* " build_full.log | head -80
+            echo "=== ERROR CONTEXT ==="
+            N=$(grep -anE "error:" build_full.log | head -1 | cut -d: -f1)
+            if [ -n "$N" ]; then sed -n "$((N-15)),$((N+15))p" build_full.log; fi
+            exit $RC
+          fi
+          echo "=== KSU version banner ==="
+          grep -aE "SukiSU.*version|SUSFS_INLINE_HOOK|KPM is" build_full.log | head -10 || true
           ls -la out/arch/arm64/boot/Image.gz
 
-      - name: Verify vermagic
+      - name: Verify vermagic + KSU version
         run: |
-          cd kernel
+          set -e
+          cd "$GITHUB_WORKSPACE/kernel"
           GOT=$(strings out/vmlinux | grep -m1 -E "^Linux version [0-9]" | awk '{print $3}')
           echo "expected: $EXPECT_VERMAGIC"
           echo "got:      $GOT"
@@ -133,9 +326,16 @@ jobs:
             echo "::error::VERMAGIC MISMATCH (must exactly match corot vendor modules)"
             exit 1
           fi
+          if ! grep -q "version: 35203" build_full.log; then
+            echo "::error::SukiSU version is not 35203"
+            grep -a "version:" build_full.log | head -5 || true
+            exit 1
+          fi
+          echo "SukiSU version 35203 verified"
 
       - name: Package AnyKernel3
         run: |
+          set -e
           git clone --depth 1 -b gki-2.0 https://github.com/WildKernels/AnyKernel3.git AnyKernel3
           rm -rf AnyKernel3/.git
           cp $GITHUB_WORKSPACE/ak3/anykernel.sh AnyKernel3/anykernel.sh
@@ -153,14 +353,25 @@ jobs:
           path: |
             kernel/out/arch/arm64/boot/Image.gz
             corot-sukisu-AnyKernel3.zip
+            kernel/build_full.log
+
+      - name: Upload reject files on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: corot-rejects-and-log
+          path: |
+            kernel/**/*.rej
+            kernel/build_full.log
+          if-no-files-found: ignore
 
       - name: Create Release
-        if: ${{ inputs.make_release }}
+        if: ${{ success() && inputs.make_release }}
         run: |
           cp kernel/out/arch/arm64/boot/Image.gz ./corot-sukisu-Image.gz
           TAG="corot-sukisu-$(TZ=Asia/Shanghai date +%Y%m%d-%H%M)"
           gh release create "$TAG" corot-sukisu-Image.gz corot-sukisu-AnyKernel3.zip \
-            --title "corot SukiSU kernel $(TZ=Asia/Shanghai date +%Y%m%d)" \
-            --notes "Kernel: $EXPECT_VERMAGIC + SukiSU builtin. Config from device /proc/config.gz (thin LTO). KPM: ${{ inputs.enable_kpm }}. Assets: Image.gz (raw kernel) + AnyKernel3.zip (flash via recovery / kernel flasher)."
+            --title "corot SukiSU + SUSFS kernel $(TZ=Asia/Shanghai date +%Y%m%d)" \
+            --notes "Kernel: $EXPECT_VERMAGIC. SukiSU-Nova 35203 (builtin), SUSFS v2.4.0 (inline hooks), LTO thin, BBG on, network enhance (BBRv3/IPSet/Qdisc/CIFS) on, NoMount on, ZRAM off, Re-Kernel off, Droidspaces off, KPM off. Assets: Image.gz + AnyKernel3.zip."
         env:
           GH_TOKEN: ${{ github.token }}

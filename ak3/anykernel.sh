@@ -5,7 +5,7 @@
 ### AnyKernel setup
 # global properties
 properties() { '
-kernel.string=SukiSU-Nova for Redmi K60 Ultra (corot)
+kernel.string=SukiSU-Nova + SUSFS v2.4.0 for Redmi K60 Ultra (corot)
 do.devicecheck=0
 do.modules=0
 do.systemless=0
