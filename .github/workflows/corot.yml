@@ -296,6 +296,9 @@ jobs:
           sc -d LTO_CLANG_FULL
           sc -e LTO_CLANG_THIN
           sc -d KPM
+          # 原厂配置无此项；若被 olddefconfig 默认打开会把 sec-rng 编进内核，
+          # 与 vendor 的 /lib/modules/sec-rng.ko 冲突（Driver 'sec_rng' already registered → init panic）
+          sc -d HW_RANDOM_SECURE
           sc -e KSU
           if grep -qsE '^[[:space:]]*config[[:space:]]+KSU_MANUAL_SU([[:space:]]|$)' KernelSU/kernel/Kconfig; then
             sc -e KSU_MANUAL_SU
@@ -330,6 +333,27 @@ jobs:
 
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
 
+          echo "=== builtin guard: 禁止出现原厂没有的内置驱动（避免与 vendor .ko 重复注册） ==="
+          python3 - "$GITHUB_WORKSPACE/device-stock.config" "$C" <<'PYGUARD'
+          import re, sys
+          def parse(p):
+              d = {}
+              for l in open(p, encoding='utf-8', errors='ignore'):
+                  l = l.strip()
+                  if l.startswith('CONFIG_') and '=' in l:
+                      k, v = l.split('=', 1); d[k] = v
+                  elif l.startswith('# CONFIG_') and l.endswith(' is not set'):
+                      d[l[2:-11]] = 'n'
+              return d
+          stock = parse(sys.argv[1]); built = parse(sys.argv[2])
+          allow = re.compile(r'^(KSU|BBG|NOMOUNT|CIFS|SMBFS|DNS_RESOLVER|IP_SET|IP6_NF|IP_NF|NETFILTER_XT|NF_LOG|NET_SCH|NET_ACT|TCP_CONG|DEFAULT_BBR3|DEFAULT_TCP_CONG)')
+          bad = sorted(k for k, v in built.items() if v == 'y' and stock.get(k) in (None, 'n') and not allow.match(k))
+          if bad:
+              print('::error::unexpected builtin (stock does not build it in): ' + ', '.join(bad))
+              sys.exit(1)
+          print('builtin guard OK: no unexpected =y drivers vs stock config')
+          PYGUARD
+
           echo "=== verify configs ==="
           FAIL=0
           for c in KSU KSU_SUSFS KSU_SUSFS_INLINE_HOOK KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT \
@@ -343,6 +367,7 @@ jobs:
           grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr3"$' "$C" || { echo "::error::DEFAULT_TCP_CONG mismatch"; FAIL=1; }
           grep -q '^CONFIG_LSM=".*baseband_guard' "$C" || { echo "::error::CONFIG_LSM missing baseband_guard"; FAIL=1; }
           if grep -q '^CONFIG_KPM=y' "$C"; then echo "::error::KPM must be disabled"; FAIL=1; fi
+          if grep -q '^CONFIG_HW_RANDOM_SECURE=y' "$C"; then echo "::error::HW_RANDOM_SECURE must be disabled (conflicts with vendor sec-rng.ko)"; FAIL=1; fi
           grep -E "^CONFIG_(KSU|KSU_SUSFS|BBG|NOMOUNT|IP_SET_MAX|DEFAULT_TCP_CONG|LSM|KPM|LTO_CLANG_THIN)" "$C" || true
           [ "$FAIL" = "0" ] || exit 1
           echo "内核配置校验通过"
@@ -396,6 +421,10 @@ jobs:
           echo "got:      $GOT"
           if [ "$GOT" != "$EXPECT_VERMAGIC" ]; then
             echo "::error::VERMAGIC MISMATCH (must exactly match corot vendor modules)"
+            exit 1
+          fi
+          if grep -q "drivers/char/hw_random/sec-rng.o" build_full.log; then
+            echo "::error::sec-rng built into kernel image (must stay vendor module)"
             exit 1
           fi
           if ! grep -q "version: 35203" build_full.log; then
