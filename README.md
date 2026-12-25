@@ -21,7 +21,7 @@
 ## 来源
 
 - 内核源码：`MiCode/Xiaomi_Kernel_OpenSource` `corot-t-oss` @ `cb2ab59a621b`（Redmi K60 Ultra Android T 官方开源，5.15.78）
-- 设备配置：corot 实机 `/proc/config.gz` 导出（`device-thin.config`），thin LTO
+- 设备配置：MIUI 14.0.14 原厂 `/proc/config.gz`（`device-stock.config`），LTO 改为 thin
 - SukiSU-Nova：`builtin` 分支 `c776d8ab`
 - SUSFS：`simonpunk/susfs4ksu` `gki-android13-5.15` `50603784`
 - AK3 模板：`WildKernels/AnyKernel3` `gki-2.0` @ `e1e9dce9` + `ak3/anykernel.sh`

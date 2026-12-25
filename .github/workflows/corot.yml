@@ -116,10 +116,10 @@ jobs:
 
       - name: "08/24 配置｜写入 corot 设备配置（thin LTO、固定 vermagic）"
         run: |
-          echo "=== [08/24 配置] 写入 corot 实机提取的 device-thin.config，固定 LOCALVERSION 与 vermagic ==="
+          echo "=== [08/24 配置] 写入 MIUI 14.0.14 原厂 config.gz（device-stock.config），固定 LOCALVERSION 与 vermagic ==="
           cd kernel
           mkdir -p out
-          cp $GITHUB_WORKSPACE/device-thin.config out/.config
+          cp $GITHUB_WORKSPACE/device-stock.config out/.config
           sed -i "s/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION=\"$LOCALVER\"/" out/.config
           sed -i "s/^CONFIG_LOCALVERSION_AUTO=y/# CONFIG_LOCALVERSION_AUTO is not set/" out/.config
           cp $GITHUB_WORKSPACE/setlocalversion.sh scripts/setlocalversion
@@ -296,6 +296,8 @@ jobs:
           }
 
           sc -d TRIM_UNUSED_KSYMS
+          sc -d LTO_CLANG_FULL
+          sc -e LTO_CLANG_THIN
           sc -d KPM
           sc -e KSU
           if grep -qsE '^[[:space:]]*config[[:space:]]+KSU_MANUAL_SU([[:space:]]|$)' KernelSU/kernel/Kconfig; then
