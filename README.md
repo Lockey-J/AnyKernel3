@@ -1,6 +1,6 @@
 # corot (Redmi K60 Ultra) SukiSU-Nova + SUSFS Kernel
 
-只构建红米 K60 至尊版（corot，MTK MT6985，5.15.78 android13-8，对应 MIUI 14.0.14）内核，产出 `corot-sukisu-boot-gz.img`（gzip 内核 boot 镜像）与 AnyKernel3 刷入包。
+只构建红米 K60 至尊版（corot，MTK MT6985，5.15.78 android13-8，对应 MIUI 14.0.14）内核，产出 `corot-sukisu-boot-lz4.img`（lz4 legacy 内核 boot 镜像，与原厂 boot 内核格式一致）与 AnyKernel3 刷入包。
 
 ## 构建特性
 
@@ -38,12 +38,12 @@ Actions → **Build corot (Redmi K60 Ultra) SukiSU + SUSFS Kernel** → Run work
 
 | 产物 | 说明 |
 |---|---|
-| `corot-sukisu-boot-gz.img` | header v4 + AVB 哈希尾（64MB 分区），内核为 gzip 压缩 `Image.gz`（corot 原厂即 gzip 内核，仅保留此一种 boot 镜像） |
+| `corot-sukisu-boot-lz4.img` | header v4 + AVB 哈希尾（64MB 分区），内核由 `Image.gz` 解压为 `Image` 后再按原厂 lz4 legacy（`lz4 -l -12`，magic `02 21 4c 18`）重压为 `Image.lz4` 打包；header 不写 os_version（与原厂 boot 一致） |
 | `corot-sukisu-AnyKernel3.zip` | AnyKernel3 刷入包（内含 `Image.gz`；`do.devicecheck=1` 限 `corot`，`patch_vbmeta_flag=1` 关 vbmeta 校验，非 5.15 GKI 中止） |
 
 ## 刷入
 
 - 推荐（保留原厂 init_boot/vendor_boot 不动）：TWRP 或内核刷入工具刷 `corot-sukisu-AnyKernel3.zip`
-- fastboot 刷 boot 分区：`fastboot flash boot corot-sukisu-boot-gz.img`（刷前先备份原厂 `boot.img`）
-- boot 镜像 `os_version` / `os_patch_level` 由工作流 env `BOOT_OS_VERSION` / `BOOT_OS_PATCH_LEVEL` 控制（当前 `13.0.0` / `2023-10`，按 MIUI 14.0.14 原厂值配置）
+- fastboot 刷 boot 分区：`fastboot flash boot corot-sukisu-boot-lz4.img`（刷前先备份原厂 `boot.img`）
+- 原厂 boot 内核压缩格式为 lz4 legacy（`02 21 4c 18`），工作流先 `gzip -dc Image.gz` 再用 `lz4 -l -12` 重压并做 `cmp` 回环校验，确认 magic 后才 `mkbootimg`；AVB 哈希尾由工作流随机生成 RSA2048 密钥自签名，仅解锁 BL 使用
 - 需安装对应版本（35203 附近）的 SukiSU-Nova 管理器 APK
