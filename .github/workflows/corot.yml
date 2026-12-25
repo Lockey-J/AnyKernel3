@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       make_release:
-        description: "Create GitHub Release with boot-gz.img + AnyKernel3.zip"
+        description: "Create GitHub Release with boot-lz4.img + AnyKernel3.zip"
         required: false
         default: true
         type: boolean
@@ -34,9 +34,6 @@ env:
   EXPECT_VERMAGIC: 5.15.78-android13-8-00003-g0382289e12ab-ab10346281
   # corot 原厂 boot 分区为 64MB（67108864 字节），AVB 哈希尾按该分区大小封装
   BOOT_PARTITION_SIZE: "67108864"
-  # boot 头 os_version / os_patch_level（MIUI 14.0.14 = Android 13.0.0 + 2023-10 安全补丁）
-  BOOT_OS_VERSION: "13.0.0"
-  BOOT_OS_PATCH_LEVEL: "2023-10"
 
 jobs:
   build:
@@ -68,7 +65,7 @@ jobs:
         run: |
           echo "=== [04/24 准备] 安装内核编译与打包所需依赖 ==="
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libelf-dev flex bison bc libssl-dev dwarves zstd xz-utils cpio zip unzip patch perl wget
+          sudo apt-get install -y -qq libelf-dev flex bison bc libssl-dev dwarves zstd xz-utils cpio zip unzip patch perl wget lz4
           echo "依赖安装完成"
 
       - name: "05/24 准备｜下载 Clang r450784e 工具链（lineage-22.2）"
@@ -409,24 +406,33 @@ jobs:
           echo "SukiSU version 35203 verified"
 
       # ───────────────────────── 阶段五：打包 boot 镜像与 AnyKernel3（20-21） ─────────────────────────
-      - name: "20/24 打包｜生成 corot-sukisu-boot-gz.img（header v4 + AVB 哈希尾）"
+      - name: "20/24 打包｜生成 corot-sukisu-boot-lz4.img（header v4 + 原厂同款 lz4 legacy 内核 + AVB 哈希尾）"
         run: |
-          echo "=== [20/24 打包] 仅用 Image.gz 生成 64MB boot 镜像 corot-sukisu-boot-gz.img（corot 原厂即 gzip 内核）==="
+          echo "=== [20/24 打包] 将 Image.gz 解压为 Image，并按 corot 原厂 lz4 legacy（magic 02 21 4c 18）重压后打包 corot-sukisu-boot-lz4.img ==="
           set -e
           KOUT="$GITHUB_WORKSPACE/kernel/out/arch/arm64/boot"
           ls -lh "$KOUT/Image.gz"
+          gzip -dc "$KOUT/Image.gz" > "$KOUT/Image"
+          lz4 -l -12 -f "$KOUT/Image" "$KOUT/Image.lz4"
+          ls -lh "$KOUT/Image" "$KOUT/Image.lz4"
+          MAGIC=$(od -An -tx1 -N4 "$KOUT/Image.lz4" | tr -d ' \n')
+          echo "Image.lz4 magic: $MAGIC"
+          [ "$MAGIC" = "02214c18" ] || { echo "::error::Image.lz4 magic mismatch: $MAGIC"; exit 1; }
+          lz4 -d -f "$KOUT/Image.lz4" "$KOUT/Image.lz4.check" >/dev/null 2>&1
+          cmp "$KOUT/Image" "$KOUT/Image.lz4.check"
+          rm -f "$KOUT/Image.lz4.check"
           cd "$GITHUB_WORKSPACE"
-          python3 "$MKBOOTIMG" --header_version 4 --kernel "$KOUT/Image.gz" \
-            --os_version "$BOOT_OS_VERSION" --os_patch_level "$BOOT_OS_PATCH_LEVEL" \
-            --output corot-sukisu-boot-gz.img
+          python3 "$MKBOOTIMG" --header_version 4 --kernel "$KOUT/Image.lz4" \
+            --output corot-sukisu-boot-lz4.img
           python3 "$AVBTOOL" add_hash_footer --partition_name boot \
             --partition_size "$BOOT_PARTITION_SIZE" \
-            --image corot-sukisu-boot-gz.img \
+            --image corot-sukisu-boot-lz4.img \
             --algorithm SHA256_RSA2048 \
             --key "$BOOT_SIGN_KEY"
-          ls -lh corot-sukisu-boot-gz.img
-          echo "=== 校验 boot 镜像头 ==="
-          python3 "$UNPACK_BOOTIMG" --boot_img corot-sukisu-boot-gz.img | head -20 || true
+          ls -lh corot-sukisu-boot-lz4.img
+          echo "=== 校验 boot 镜像头与 AVB 哈希尾 ==="
+          python3 "$UNPACK_BOOTIMG" --boot_img corot-sukisu-boot-lz4.img | head -20 || true
+          python3 "$AVBTOOL" info_image --image corot-sukisu-boot-lz4.img | head -12 || true
 
       - name: "21/24 打包｜打包 AnyKernel3 刷入包（内含 Image.gz）"
         run: |
@@ -450,12 +456,12 @@ jobs:
           ls -lh corot-sukisu-AnyKernel3.zip kernel/out/arch/arm64/boot/Image.gz
 
       # ───────────────────────── 阶段六：上传产物与发布（22-24） ─────────────────────────
-      - name: "22/24 上传｜上传构建产物（boot-gz.img + AnyKernel3.zip + 编译日志）"
+      - name: "22/24 上传｜上传构建产物（boot-lz4.img + AnyKernel3.zip + 编译日志）"
         uses: actions/upload-artifact@v4
         with:
           name: corot-sukisu-kernel
           path: |
-            corot-sukisu-boot-gz.img
+            corot-sukisu-boot-lz4.img
             corot-sukisu-AnyKernel3.zip
             kernel/build_full.log
 
@@ -469,15 +475,15 @@ jobs:
             kernel/build_full.log
           if-no-files-found: ignore
 
-      - name: "24/24 发布｜创建 GitHub Release（boot-gz.img + AnyKernel3.zip）"
+      - name: "24/24 发布｜创建 GitHub Release（boot-lz4.img + AnyKernel3.zip）"
         if: ${{ success() && inputs.make_release }}
         run: |
-          echo "=== [24/24 发布] 创建 Release，附带 boot-gz.img + AnyKernel3.zip ==="
+          echo "=== [24/24 发布] 创建 Release，附带 boot-lz4.img + AnyKernel3.zip ==="
           TAG="corot-sukisu-$(TZ=Asia/Shanghai date +%Y%m%d-%H%M)"
           gh release create "$TAG" \
-            corot-sukisu-boot-gz.img \
+            corot-sukisu-boot-lz4.img \
             corot-sukisu-AnyKernel3.zip \
             --title "corot SukiSU + SUSFS kernel $(TZ=Asia/Shanghai date +%Y%m%d)" \
-            --notes "Kernel: $EXPECT_VERMAGIC. SukiSU-Nova 35203 (builtin), SUSFS v2.4.0 (inline hooks), LTO thin, BBG on, network enhance (BBRv3/IPSet/Qdisc/CIFS) on, NoMount on, ZRAM off, Re-Kernel off, Droidspaces off, KPM off. Assets: corot-sukisu-boot-gz.img (gzip kernel, corot 原厂格式), corot-sukisu-AnyKernel3.zip (内含 Image.gz，保留原厂 ramdisk，刷入后 patch vbmeta flag)."
+            --notes "Kernel: $EXPECT_VERMAGIC. SukiSU-Nova 35203 (builtin), SUSFS v2.4.0 (inline hooks), LTO thin, BBG on, network enhance (BBRv3/IPSet/Qdisc/CIFS) on, NoMount on, ZRAM off, Re-Kernel off, Droidspaces off, KPM off. Assets: corot-sukisu-boot-lz4.img (header v4 + lz4 legacy kernel + AVB hash footer, 64MB, 与原厂 boot 内核压缩格式一致), corot-sukisu-AnyKernel3.zip (内含 Image.gz，保留原厂 ramdisk，刷入后 patch vbmeta flag)."
         env:
           GH_TOKEN: ${{ github.token }}
