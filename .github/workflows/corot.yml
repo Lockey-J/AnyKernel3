@@ -367,8 +367,8 @@ jobs:
           # corot-t-oss 的 gen_kheaders.sh 写死 $srctree/tools/build/{cpio,tar} 且先 cd $srctree，
           # O=out 下 $srctree=.. 会变成 ../tools/build/cpio（多退一级）导致 not found；
           # 改用系统 cpio/tar（同 realme 源码，已验证可用）
-          sed -i 's|^cpio=\$srctree/tools/build/cpio$|cpio=cpio|; s|^tar=\$srctree/tools/build/tar$|tar=tar|' gen_kheaders.sh
-          grep -nE '^(cpio|tar)=' gen_kheaders.sh
+          sed -i 's|^cpio=\$srctree/tools/build/cpio$|cpio=cpio|; s|^tar=\$srctree/tools/build/tar$|tar=tar|' kernel/gen_kheaders.sh
+          grep -nE '^(cpio|tar)=' kernel/gen_kheaders.sh
           command -v cpio tar xz
           set +e
           make -j$(nproc) O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 Image.gz > build_full.log 2>&1
