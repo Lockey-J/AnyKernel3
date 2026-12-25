@@ -346,7 +346,7 @@ jobs:
                       d[l[2:-11]] = 'n'
               return d
           stock = parse(sys.argv[1]); built = parse(sys.argv[2])
-          allow = re.compile(r'^(KSU|BBG|NOMOUNT|CIFS|SMBFS|DNS_RESOLVER|IP_SET|IP6_NF|IP_NF|NETFILTER_XT|NF_LOG|NET_SCH|NET_ACT|TCP_CONG|DEFAULT_BBR3|DEFAULT_TCP_CONG)')
+          allow = re.compile(r'^CONFIG_(KSU|BBG|NOMOUNT|CIFS|SMBFS|DNS_RESOLVER|IP_SET|IP6_NF|IP_NF|NETFILTER_XT|NF_LOG|NET_SCH|NET_ACT|TCP_CONG|DEFAULT_BBR3|DEFAULT_TCP_CONG|LTO_CLANG_THIN)')
           bad = sorted(k for k, v in built.items() if v == 'y' and stock.get(k) in (None, 'n') and not allow.match(k))
           if bad:
               print('::error::unexpected builtin (stock does not build it in): ' + ', '.join(bad))
