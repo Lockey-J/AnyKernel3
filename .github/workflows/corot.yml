@@ -8,6 +8,17 @@ on:
         required: false
         default: true
         type: boolean
+      variant:
+        description: "构建变体（二分定位）：full=全量 / nokusu=去KSU+SUSFS / ksu_only=仅KSU(无SUSFS/BBG/NoMount/net) / susfs_only=KSU+SUSFS(无BBG/NoMount/net) / vanilla=仅原厂配置+thin LTO"
+        required: false
+        default: full
+        type: choice
+        options:
+          - full
+          - nokusu
+          - ksu_only
+          - susfs_only
+          - vanilla
 
 permissions:
   contents: write
@@ -37,13 +48,36 @@ env:
 
 jobs:
   build:
-    name: Build corot Kernel (SukiSU-Nova 35203 + SUSFS v2.4.0)
+    name: Build corot Kernel (${{ inputs.variant || 'full' }})
     runs-on: ubuntu-latest
 
     steps:
       # ───────────────────────── 阶段一：准备构建环境（1-6） ─────────────────────────
       - name: "01/24 准备｜检出仓库代码"
         uses: actions/checkout@v4
+
+      - name: "01b/24 准备｜解析二分构建变体（入参 variant）"
+        run: |
+          V="${{ inputs.variant || 'full' }}"
+          WITH_KSU=0; WITH_SUSFS=0; WITH_BBG=0; WITH_NOMOUNT=0; WITH_NET=0
+          case "$V" in
+            full)       WITH_KSU=1; WITH_SUSFS=1; WITH_BBG=1; WITH_NOMOUNT=1; WITH_NET=1 ;;
+            nokusu)     WITH_BBG=1; WITH_NOMOUNT=1; WITH_NET=1 ;;
+            ksu_only)   WITH_KSU=1 ;;
+            susfs_only) WITH_KSU=1; WITH_SUSFS=1 ;;
+            vanilla)    ;;
+            *) echo "::error::unknown variant: $V"; exit 1 ;;
+          esac
+          {
+            echo "VARIANT=$V"
+            echo "WITH_KSU=$WITH_KSU"
+            echo "WITH_SUSFS=$WITH_SUSFS"
+            echo "WITH_BBG=$WITH_BBG"
+            echo "WITH_NOMOUNT=$WITH_NOMOUNT"
+            echo "WITH_NET=$WITH_NET"
+          } >> "$GITHUB_ENV"
+          echo "variant=$V  KSU=$WITH_KSU SUSFS=$WITH_SUSFS BBG=$WITH_BBG NOMOUNT=$WITH_NOMOUNT NET=$WITH_NET"
+          echo "### 二分变体: \`$V\` (KSU=$WITH_KSU SUSFS=$WITH_SUSFS BBG=$WITH_BBG NOMOUNT=$WITH_NOMOUNT NET=$WITH_NET)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: "02/24 准备｜清理 Runner 磁盘空间（删除预装 SDK/工具）"
         run: |
@@ -125,49 +159,63 @@ jobs:
 
       # ───────────────────────── 阶段三：集成 SukiSU / SUSFS / 增强特性（9-15） ─────────────────────────
       - name: "09/24 集成｜拉取 SukiSU-Nova 35203(builtin) + SUSFS v2.4.0 + kernel_patches"
+        if: env.WITH_KSU == '1' || env.WITH_NET == '1'
         run: |
-          echo "=== [09/24 集成] 拉取 SukiSU-Nova（builtin，固定 35203）、SUSFS v2.4.0 与内核补丁集 ==="
+          echo "=== [09/24 集成] 拉取 SukiSU-Nova（builtin，固定 35203）、SUSFS v2.4.0 与内核补丁集（按变体） ==="
           set -e
-          git clone --depth 1 --single-branch --no-tags --filter=blob:none --sparse \
-            -b "$SUKISU_BRANCH" "$SUKISU_REPO" kernel/KernelSU
-          cd kernel/KernelSU
-          git sparse-checkout set kernel uapi
-          if [ "$(git rev-parse HEAD)" != "$SUKISU_COMMIT" ]; then
-            echo "HEAD $(git rev-parse HEAD) != pinned $SUKISU_COMMIT, fetching pinned commit..."
-            if git fetch --depth 1 origin "$SUKISU_COMMIT" 2>/dev/null; then
-              git checkout -q FETCH_HEAD
-            else
-              echo "::warning::无法拉取固定提交 $SUKISU_COMMIT，使用 $SUKISU_BRANCH 分支当前 HEAD"
+          if [ "$WITH_KSU" = "1" ]; then
+            git clone --depth 1 --single-branch --no-tags --filter=blob:none --sparse \
+              -b "$SUKISU_BRANCH" "$SUKISU_REPO" kernel/KernelSU
+            cd kernel/KernelSU
+            git sparse-checkout set kernel uapi
+            if [ "$(git rev-parse HEAD)" != "$SUKISU_COMMIT" ]; then
+              echo "HEAD $(git rev-parse HEAD) != pinned $SUKISU_COMMIT, fetching pinned commit..."
+              if git fetch --depth 1 origin "$SUKISU_COMMIT" 2>/dev/null; then
+                git checkout -q FETCH_HEAD
+              else
+                echo "::warning::无法拉取固定提交 $SUKISU_COMMIT，使用 $SUKISU_BRANCH 分支当前 HEAD"
+              fi
             fi
-          fi
-          test -f kernel/Kbuild
-          test -f kernel/kbuild-config/version.mk
-          # 固定版本号为 35203 = 30000 + RELEASE_COMMITS + 996
-          sed -i '/fetch --unshallow/d' kernel/kbuild-config/version.mk
-          sed -i -E "s|^RELEASE_COMMITS[[:space:]]*:=.*|RELEASE_COMMITS := ${SUKISU_MAIN_COMMITS}|" kernel/kbuild-config/version.mk
-          sed -i -E "s|^KSU_RELEASE_VER[[:space:]]*:=.*|KSU_RELEASE_VER := 3.0.0|" kernel/kbuild-config/version.mk
-          grep -nE "^VERSION_BASE|^VERSION_OFFSET|^RELEASE_COMMITS|^KSU_RELEASE_VER|^KSU_VERSION " kernel/kbuild-config/version.mk
-
-          cd "$GITHUB_WORKSPACE"
-          git clone --depth 1 -b "$SUSFS_BRANCH" "$SUSFS_REPO" susfs4ksu
-          if ! git -C susfs4ksu cat-file -e "$SUSFS_COMMIT^{commit}" 2>/dev/null; then
-            git -C susfs4ksu fetch --depth 1 origin "$SUSFS_COMMIT"
-            git -C susfs4ksu checkout -q FETCH_HEAD
+            test -f kernel/Kbuild
+            test -f kernel/kbuild-config/version.mk
+            # 固定版本号为 35203 = 30000 + RELEASE_COMMITS + 996
+            sed -i '/fetch --unshallow/d' kernel/kbuild-config/version.mk
+            sed -i -E "s|^RELEASE_COMMITS[[:space:]]*:=.*|RELEASE_COMMITS := ${SUKISU_MAIN_COMMITS}|" kernel/kbuild-config/version.mk
+            sed -i -E "s|^KSU_RELEASE_VER[[:space:]]*:=.*|KSU_RELEASE_VER := 3.0.0|" kernel/kbuild-config/version.mk
+            grep -nE "^VERSION_BASE|^VERSION_OFFSET|^RELEASE_COMMITS|^KSU_RELEASE_VER|^KSU_VERSION " kernel/kbuild-config/version.mk
+            cd "$GITHUB_WORKSPACE"
           else
-            git -C susfs4ksu checkout -q "$SUSFS_COMMIT"
+            echo "变体 $VARIANT：跳过 KernelSU 拉取"
           fi
-          echo "SUSFS commit: $(git -C susfs4ksu rev-parse HEAD)"
-          grep -q 'SUSFS_VERSION "v2.4.0"' susfs4ksu/kernel_patches/include/linux/susfs.h
-          echo "SUSFS version: $(grep 'SUSFS_VERSION' susfs4ksu/kernel_patches/include/linux/susfs.h | head -1)"
 
-          git init -q kernel_patches
-          git -C kernel_patches remote add origin "$KERNEL_PATCHES_REPO"
-          git -C kernel_patches fetch --depth 1 origin "$KERNEL_PATCHES_COMMIT"
-          git -C kernel_patches checkout -q FETCH_HEAD
-          echo "kernel_patches commit: $(git -C kernel_patches rev-parse HEAD)"
-          test "$(git -C kernel_patches rev-parse HEAD)" = "$KERNEL_PATCHES_COMMIT"
+          if [ "$WITH_SUSFS" = "1" ]; then
+            git clone --depth 1 -b "$SUSFS_BRANCH" "$SUSFS_REPO" susfs4ksu
+            if ! git -C susfs4ksu cat-file -e "$SUSFS_COMMIT^{commit}" 2>/dev/null; then
+              git -C susfs4ksu fetch --depth 1 origin "$SUSFS_COMMIT"
+              git -C susfs4ksu checkout -q FETCH_HEAD
+            else
+              git -C susfs4ksu checkout -q "$SUSFS_COMMIT"
+            fi
+            echo "SUSFS commit: $(git -C susfs4ksu rev-parse HEAD)"
+            grep -q 'SUSFS_VERSION "v2.4.0"' susfs4ksu/kernel_patches/include/linux/susfs.h
+            echo "SUSFS version: $(grep 'SUSFS_VERSION' susfs4ksu/kernel_patches/include/linux/susfs.h | head -1)"
+          else
+            echo "变体 $VARIANT：跳过 SUSFS 拉取"
+          fi
+
+          if [ "$WITH_NET" = "1" ]; then
+            git init -q kernel_patches
+            git -C kernel_patches remote add origin "$KERNEL_PATCHES_REPO"
+            git -C kernel_patches fetch --depth 1 origin "$KERNEL_PATCHES_COMMIT"
+            git -C kernel_patches checkout -q FETCH_HEAD
+            echo "kernel_patches commit: $(git -C kernel_patches rev-parse HEAD)"
+            test "$(git -C kernel_patches rev-parse HEAD)" = "$KERNEL_PATCHES_COMMIT"
+          else
+            echo "变体 $VARIANT：跳过 kernel_patches 拉取"
+          fi
 
       - name: "10/24 集成｜把 SukiSU-Nova 内置到内核树（drivers/kernelsu）"
+        if: env.WITH_KSU == '1'
         run: |
           echo "=== [10/24 集成] 将 SukiSU-Nova 挂载为 drivers/kernelsu 并接入 Kconfig ==="
           set -e
@@ -187,6 +235,7 @@ jobs:
           grep -n 'kernelsu' drivers/Makefile drivers/Kconfig
 
       - name: "11/24 集成｜应用 SUSFS v2.4.0 内联钩子补丁"
+        if: env.WITH_SUSFS == '1'
         run: |
           echo "=== [11/24 集成] 应用 SUSFS v2.4.0（Inline Hooks）内核补丁 ==="
           set -e
@@ -209,6 +258,7 @@ jobs:
           test -f include/linux/susfs.h
 
       - name: "12/24 集成｜接入 Baseband Guard（BBG 基带保护）"
+        if: env.WITH_BBG == '1'
         run: |
           echo "=== [12/24 集成] 接入 Baseband Guard，并把 baseband_guard 写入默认 LSM 列表 ==="
           set -e
@@ -225,6 +275,7 @@ jobs:
           grep -n 'baseband_guard' security/Kconfig || true
 
       - name: "13/24 集成｜接入 NoMount（挂载元模块）"
+        if: env.WITH_NOMOUNT == '1'
         run: |
           echo "=== [13/24 集成] 接入 NoMount 内核补丁并挂进 fs/Kconfig ==="
           set -e
@@ -238,6 +289,7 @@ jobs:
           grep -n 'nomount' fs/Makefile fs/Kconfig
 
       - name: "14/24 集成｜应用网络增强（BBRv3 / IPSet / Qdisc / CIFS）"
+        if: env.WITH_NET == '1'
         run: |
           echo "=== [14/24 集成] 应用 BBRv3 补丁并补齐 tcp_snd_cwnd 兼容 ==="
           set -e
@@ -299,37 +351,58 @@ jobs:
           # 原厂配置无此项；若被 olddefconfig 默认打开会把 sec-rng 编进内核，
           # 与 vendor 的 /lib/modules/sec-rng.ko 冲突（Driver 'sec_rng' already registered → init panic）
           sc -d HW_RANDOM_SECURE
-          sc -e KSU
-          if grep -qsE '^[[:space:]]*config[[:space:]]+KSU_MANUAL_SU([[:space:]]|$)' KernelSU/kernel/Kconfig; then
-            sc -e KSU_MANUAL_SU
-          fi
-          for opt in KSU_SUSFS KSU_SUSFS_INLINE_HOOK KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT \
-            KSU_SUSFS_SUS_KSTAT KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG \
-            KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
-            KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP; do
-            sc -e "CONFIG_$opt"
-          done
-          sc -e CONFIG_BBG
-          sc -e CONFIG_NOMOUNT
 
-          for cfg in IP_SET IP_SET_BITMAP_IP IP_SET_BITMAP_IPMAC IP_SET_BITMAP_PORT \
-            IP_SET_HASH_IP IP_SET_HASH_IPMARK IP_SET_HASH_IPPORT IP_SET_HASH_IPPORTIP \
-            IP_SET_HASH_IPPORTNET IP_SET_HASH_IPMAC IP_SET_HASH_MAC \
-            IP_SET_HASH_NETPORTNET IP_SET_HASH_NET IP_SET_HASH_NETNET \
-            IP_SET_HASH_NETPORT IP_SET_HASH_NETIFACE IP_SET_LIST_SET \
-            NETFILTER_XT_MATCH_ADDRTYPE NETFILTER_XT_SET NETFILTER_XT_TARGET_LOG \
-            NETFILTER_XT_MATCH_RECENT IP6_NF_NAT IP6_NF_TARGET_MASQUERADE \
-            IP_NF_TARGET_REJECT IP6_NF_TARGET_REJECT \
-            TCP_CONG_ADVANCED TCP_CONG_BBR TCP_CONG_CUBIC TCP_CONG_BIC TCP_CONG_WESTWOOD TCP_CONG_HTCP \
-            TCP_CONG_BBR3 NET_SCH_FQ NET_SCH_FQ_CODEL NET_SCH_CAKE NET_ACT_CONNMARK \
-            IP_NF_TARGET_TTL IP6_NF_TARGET_HL IP6_NF_MATCH_HL WIREGUARD \
-            CIFS NETWORK_FILESYSTEMS KEYS CIFS_XATTR CIFS_POSIX; do
-            sc -e "CONFIG_$cfg"
-          done
-          set_kv CONFIG_IP_SET_MAX 65534
-          set_kv CONFIG_DEFAULT_BBR3 y
-          set_kv CONFIG_DEFAULT_TCP_CONG '"bbr3"'
-          set_kv CONFIG_LSM '"landlock,lockdown,yama,loadpin,safesetid,integrity,selinux,baseband_guard,smack,tomoyo,apparmor,bpf"'
+          if [ "$WITH_KSU" = "1" ]; then
+            sc -e KSU
+            if grep -qsE '^[[:space:]]*config[[:space:]]+KSU_MANUAL_SU([[:space:]]|$)' KernelSU/kernel/Kconfig; then
+              sc -e KSU_MANUAL_SU
+            fi
+            if [ "$WITH_SUSFS" = "1" ]; then
+              for opt in KSU_SUSFS KSU_SUSFS_INLINE_HOOK KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT \
+                KSU_SUSFS_SUS_KSTAT KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG \
+                KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+                KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP; do
+                sc -e "CONFIG_$opt"
+              done
+            else
+              echo "变体 $VARIANT：禁用全部 SUSFS 配置项"
+              for opt in KSU_SUSFS KSU_SUSFS_INLINE_HOOK KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT \
+                KSU_SUSFS_SUS_KSTAT KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG \
+                KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+                KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP; do
+                sc -d "CONFIG_$opt"
+              done
+            fi
+          fi
+          if [ "$WITH_BBG" = "1" ]; then
+            sc -e CONFIG_BBG
+          fi
+          if [ "$WITH_NOMOUNT" = "1" ]; then
+            sc -e CONFIG_NOMOUNT
+          fi
+
+          if [ "$WITH_NET" = "1" ]; then
+            for cfg in IP_SET IP_SET_BITMAP_IP IP_SET_BITMAP_IPMAC IP_SET_BITMAP_PORT \
+              IP_SET_HASH_IP IP_SET_HASH_IPMARK IP_SET_HASH_IPPORT IP_SET_HASH_IPPORTIP \
+              IP_SET_HASH_IPPORTNET IP_SET_HASH_IPMAC IP_SET_HASH_MAC \
+              IP_SET_HASH_NETPORTNET IP_SET_HASH_NET IP_SET_HASH_NETNET \
+              IP_SET_HASH_NETPORT IP_SET_HASH_NETIFACE IP_SET_LIST_SET \
+              NETFILTER_XT_MATCH_ADDRTYPE NETFILTER_XT_SET NETFILTER_XT_TARGET_LOG \
+              NETFILTER_XT_MATCH_RECENT IP6_NF_NAT IP6_NF_TARGET_MASQUERADE \
+              IP_NF_TARGET_REJECT IP6_NF_TARGET_REJECT \
+              TCP_CONG_ADVANCED TCP_CONG_BBR TCP_CONG_CUBIC TCP_CONG_BIC TCP_CONG_WESTWOOD TCP_CONG_HTCP \
+              TCP_CONG_BBR3 NET_SCH_FQ NET_SCH_FQ_CODEL NET_SCH_CAKE NET_ACT_CONNMARK \
+              IP_NF_TARGET_TTL IP6_NF_TARGET_HL IP6_NF_MATCH_HL WIREGUARD \
+              CIFS NETWORK_FILESYSTEMS KEYS CIFS_XATTR CIFS_POSIX; do
+              sc -e "CONFIG_$cfg"
+            done
+            set_kv CONFIG_IP_SET_MAX 65534
+            set_kv CONFIG_DEFAULT_BBR3 y
+            set_kv CONFIG_DEFAULT_TCP_CONG '"bbr3"'
+          fi
+          if [ "$WITH_BBG" = "1" ]; then
+            set_kv CONFIG_LSM '"landlock,lockdown,yama,loadpin,safesetid,integrity,selinux,baseband_guard,smack,tomoyo,apparmor,bpf"'
+          fi
 
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
 
@@ -354,25 +427,41 @@ jobs:
           print('builtin guard OK: no unexpected =y drivers vs stock config')
           PYGUARD
 
-          echo "=== verify configs ==="
+          echo "=== verify configs (variant=$VARIANT) ==="
           FAIL=0
-          for c in KSU KSU_SUSFS KSU_SUSFS_INLINE_HOOK KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT \
-            KSU_SUSFS_SUS_KSTAT KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG \
-            KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
-            KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP BBG NOMOUNT IP_SET CIFS NET_SCH_FQ \
-            TCP_CONG_BBR3 LTO_CLANG_THIN; do
+          CHECK="LTO_CLANG_THIN"
+          [ "$WITH_KSU" = "1" ] && CHECK="$CHECK KSU"
+          if [ "$WITH_SUSFS" = "1" ]; then
+            CHECK="$CHECK KSU_SUSFS KSU_SUSFS_INLINE_HOOK KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP"
+          fi
+          [ "$WITH_BBG" = "1" ] && CHECK="$CHECK BBG"
+          [ "$WITH_NOMOUNT" = "1" ] && CHECK="$CHECK NOMOUNT"
+          if [ "$WITH_NET" = "1" ]; then
+            CHECK="$CHECK IP_SET CIFS NET_SCH_FQ TCP_CONG_BBR3"
+          fi
+          for c in $CHECK; do
             if ! grep -q "^CONFIG_${c}=y" "$C"; then echo "::error::missing CONFIG_${c}=y"; FAIL=1; fi
           done
-          grep -q '^CONFIG_IP_SET_MAX=65534$' "$C" || { echo "::error::CONFIG_IP_SET_MAX mismatch"; FAIL=1; }
-          grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr3"$' "$C" || { echo "::error::DEFAULT_TCP_CONG mismatch"; FAIL=1; }
-          grep -q '^CONFIG_LSM=".*baseband_guard' "$C" || { echo "::error::CONFIG_LSM missing baseband_guard"; FAIL=1; }
+          if [ "$WITH_NET" = "1" ]; then
+            grep -q '^CONFIG_IP_SET_MAX=65534$' "$C" || { echo "::error::CONFIG_IP_SET_MAX mismatch"; FAIL=1; }
+            grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr3"$' "$C" || { echo "::error::DEFAULT_TCP_CONG mismatch"; FAIL=1; }
+          fi
+          if [ "$WITH_BBG" = "1" ]; then
+            grep -q '^CONFIG_LSM=".*baseband_guard' "$C" || { echo "::error::CONFIG_LSM missing baseband_guard"; FAIL=1; }
+          fi
+          if [ "$WITH_KSU" != "1" ] && grep -q '^CONFIG_KSU=y' "$C"; then echo "::error::KSU must be disabled in variant $VARIANT"; FAIL=1; fi
+          if [ "$WITH_SUSFS" != "1" ] && grep -q '^CONFIG_KSU_SUSFS=y' "$C"; then echo "::error::KSU_SUSFS must be disabled in variant $VARIANT"; FAIL=1; fi
+          if [ "$WITH_BBG" != "1" ] && grep -q '^CONFIG_BBG=y' "$C"; then echo "::error::BBG must be disabled in variant $VARIANT"; FAIL=1; fi
+          if [ "$WITH_NOMOUNT" != "1" ] && grep -q '^CONFIG_NOMOUNT=y' "$C"; then echo "::error::NOMOUNT must be disabled in variant $VARIANT"; FAIL=1; fi
+          if [ "$WITH_NET" != "1" ] && grep -q '^CONFIG_TCP_CONG_BBR3=y' "$C"; then echo "::error::BBRv3 must be disabled in variant $VARIANT"; FAIL=1; fi
           if grep -q '^CONFIG_KPM=y' "$C"; then echo "::error::KPM must be disabled"; FAIL=1; fi
           if grep -q '^CONFIG_HW_RANDOM_SECURE=y' "$C"; then echo "::error::HW_RANDOM_SECURE must be disabled (conflicts with vendor sec-rng.ko)"; FAIL=1; fi
-          grep -E "^CONFIG_(KSU|KSU_SUSFS|BBG|NOMOUNT|IP_SET_MAX|DEFAULT_TCP_CONG|LSM|KPM|LTO_CLANG_THIN)" "$C" || true
+          grep -E "^CONFIG_(KSU|KSU_SUSFS|BBG|NOMOUNT|IP_SET_MAX|DEFAULT_TCP_CONG|LSM|KPM|LTO_CLANG_THIN)=" "$C" || true
           [ "$FAIL" = "0" ] || exit 1
           echo "内核配置校验通过"
 
       - name: "17/24 编译前置｜安装内核 UAPI 头文件（SukiSU preinit 依赖）"
+        if: env.WITH_KSU == '1'
         run: |
           echo "=== [17/24 编译前置] headers_install 生成 UAPI 头文件（libksu preinit 需要） ==="
           set -e
@@ -387,7 +476,9 @@ jobs:
           set -e
           cd "$GITHUB_WORKSPACE/kernel"
           export PATH=$TOOLCHAIN/bin:$PATH
-          export KSU_BUILD_REF=builtin
+          if [ "$WITH_KSU" = "1" ]; then
+            export KSU_BUILD_REF=builtin
+          fi
           # corot-t-oss 的 gen_kheaders.sh 写死 $srctree/tools/build/{cpio,tar} 且先 cd $srctree，
           # O=out 下 $srctree=.. 会变成 ../tools/build/cpio（多退一级）导致 not found；
           # 改用系统 cpio/tar（同 realme 源码，已验证可用）
@@ -427,12 +518,16 @@ jobs:
             echo "::error::sec-rng built into kernel image (must stay vendor module)"
             exit 1
           fi
-          if ! grep -q "version: 35203" build_full.log; then
-            echo "::error::SukiSU version is not 35203"
-            grep -a "version:" build_full.log | head -5 || true
-            exit 1
+          if [ "$WITH_KSU" = "1" ]; then
+            if ! grep -q "version: 35203" build_full.log; then
+              echo "::error::SukiSU version is not 35203"
+              grep -a "version:" build_full.log | head -5 || true
+              exit 1
+            fi
+            echo "SukiSU version 35203 verified"
+          else
+            echo "变体 $VARIANT：未启用 KSU，跳过 SukiSU 版本校验"
           fi
-          echo "SukiSU version 35203 verified"
 
       # ───────────────────────── 阶段五：打包 boot 镜像与 AnyKernel3（20-21） ─────────────────────────
       - name: "20/24 打包｜生成 corot-sukisu-boot-lz4.img（header v4 + 原厂同款 lz4 legacy 内核 + AVB 哈希尾）"
@@ -488,7 +583,7 @@ jobs:
       - name: "22/24 上传｜上传构建产物（boot-lz4.img + AnyKernel3.zip + 编译日志）"
         uses: actions/upload-artifact@v4
         with:
-          name: corot-sukisu-kernel
+          name: corot-sukisu-kernel-${{ env.VARIANT || 'full' }}
           path: |
             corot-sukisu-boot-lz4.img
             corot-sukisu-AnyKernel3.zip
@@ -498,7 +593,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: corot-rejects-and-log
+          name: corot-rejects-and-log-${{ env.VARIANT || 'full' }}
           path: |
             kernel/**/*.rej
             kernel/build_full.log
@@ -507,12 +602,12 @@ jobs:
       - name: "24/24 发布｜创建 GitHub Release（boot-lz4.img + AnyKernel3.zip）"
         if: ${{ success() && inputs.make_release }}
         run: |
-          echo "=== [24/24 发布] 创建 Release，附带 boot-lz4.img + AnyKernel3.zip ==="
-          TAG="corot-sukisu-$(TZ=Asia/Shanghai date +%Y%m%d-%H%M)"
+          echo "=== [24/24 发布] 创建 Release（变体 $VARIANT），附带 boot-lz4.img + AnyKernel3.zip ==="
+          TAG="corot-sukisu-${VARIANT}-$(TZ=Asia/Shanghai date +%Y%m%d-%H%M)"
           gh release create "$TAG" \
             corot-sukisu-boot-lz4.img \
             corot-sukisu-AnyKernel3.zip \
-            --title "corot SukiSU + SUSFS kernel $(TZ=Asia/Shanghai date +%Y%m%d)" \
-            --notes "Kernel: $EXPECT_VERMAGIC. SukiSU-Nova 35203 (builtin), SUSFS v2.4.0 (inline hooks), LTO thin, BBG on, network enhance (BBRv3/IPSet/Qdisc/CIFS) on, NoMount on, ZRAM off, Re-Kernel off, Droidspaces off, KPM off. Assets: corot-sukisu-boot-lz4.img (header v4 + lz4 legacy kernel + AVB hash footer, 64MB, 与原厂 boot 内核压缩格式一致), corot-sukisu-AnyKernel3.zip (内含 Image.gz，保留原厂 ramdisk，刷入后 patch vbmeta flag)."
+            --title "corot SukiSU + SUSFS kernel [${VARIANT}] $(TZ=Asia/Shanghai date +%Y%m%d)" \
+            --notes "Variant: ${VARIANT} (KSU=$WITH_KSU SUSFS=$WITH_SUSFS BBG=$WITH_BBG NOMOUNT=$WITH_NOMOUNT NET=$WITH_NET). Kernel: $EXPECT_VERMAGIC. LTO thin. Assets: corot-sukisu-boot-lz4.img (header v4 + lz4 legacy kernel + AVB hash footer, 64MB), corot-sukisu-AnyKernel3.zip (内含 Image.gz)."
         env:
           GH_TOKEN: ${{ github.token }}
